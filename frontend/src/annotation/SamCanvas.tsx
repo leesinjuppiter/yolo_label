@@ -3,7 +3,7 @@ import {apiUrl} from '../api/client';
 import type {Annotation, ClassLabel, ImageItem, OBB, Protocol, TaskType} from '../types';
 import type {AnnotationDraft} from './AnnotationCanvas';
 import {clamp,obbCorners} from '../utils/geometry';
-import {clawCapsule,enclosingOBB,foreignRegions,type CapsuleRoi} from '../utils/regions';
+import {clawCapsule,enclosingOBB,foreignRegions,instanceKey,linkedContourBoxes,type CapsuleRoi} from '../utils/regions';
 import './sam.css';
 
 type Pt=[number,number];
@@ -15,6 +15,7 @@ type Tool='sam'|'nodes'|'add'|'erase'|'draw'|'pan';
 type Props={
  image:ImageItem;datasetId:string;task:TaskType;protocol:Protocol;classes:ClassLabel[];
  classId:string;kind:AnnotationDraft['kind'];items:Annotation[];all:AnnotationDraft[];selected:string|null;
+ highlightIds?:string[];
  onSelect:(id:string|null)=>void;onCommit:(v:AnnotationDraft)=>void;onPending:(p:boolean)=>void;
  onNewMaterial?:(classId:string)=>void;
  showRoi:boolean;showCrop:boolean;busy:boolean;dirty:boolean;notice:(s:string,error?:boolean)=>void;
@@ -27,7 +28,7 @@ const rect=(p:Pt,q:Pt):Box=>[Math.min(p[0],q[0]),Math.min(p[1],q[1]),Math.max(p[
 export const samPath=(datasetId:string,imageId:string)=>apiUrl('/api/datasets/'+encodeURIComponent(datasetId)+'/images/'+encodeURIComponent(imageId)+'/sam3/');
 const names:Record<Tool,string>={sam:'SAM3 点选',nodes:'修顶点',add:'补画',erase:'擦除',draw:'手绘',pan:'平移'};
 const modes=Object.keys(names) as Tool[];
-const desc:Record<Tool,string>={sam:'左键加正点，右键排除，拖框限定区域。Tab 换候选，Enter 确认。',nodes:'点边加点 · 拖顶点移动 · 右键删点 · Shift 拖动局部重描 · Alt 平移轮廓',add:'从轮廓边缘向外补画，按 [ 和 ] 调整笔刷。',erase:'从外部向内擦除，保留一个连续轮廓。',draw:'逐点绘制，点起点或按 Enter 闭合。右键撤回一点。',pan:'拖动平移，滚轮缩放。'};
+const desc:Record<Tool,string>={sam:'左键加正点或拖框，右键单击加负点、拖动平移画布。Tab 换候选，Enter 确认。',nodes:'点边加点 · 拖顶点移动 · 右键删点 · Shift 拖动局部重描 · Alt 平移轮廓',add:'从轮廓边缘向外补画，按 [ 和 ] 调整笔刷。',erase:'从外部向内擦除，保留一个连续轮廓。',draw:'逐点绘制，点起点或按 Enter 闭合。右键撤回一点。',pan:'拖动平移，滚轮缩放。'};
 function nearest(poly:Pt[],p:Pt){
  let ed=Infinity,vd=Infinity,ei=-1,vi=-1,projected:Pt=[0,0];
  poly.forEach((a,i)=>{
@@ -61,9 +62,11 @@ export function SamCanvas(props:Props){
  const {image,task,items,classes,selected,onPending,notice}=props;
  const url=samPath(props.datasetId,image.id);
  const selectedItem=items.find(a=>a.id===selected);
- const allowed=selectedItem&&selectedItem.type===(task==='obb'?'obb':'polygon')&&!selectedItem.attributes?.clipped_quadrilateral&&selectedItem.attributes?.original_type!=='obb';
+ const guide=task==='segment'&&selectedItem?.type==='obb'&&selectedItem.attributes?.sam3_guide===true;
+ const allowed=guide||(selectedItem&&selectedItem.type===(task==='obb'?'obb':'polygon')&&!selectedItem.attributes?.clipped_quadrilateral&&selectedItem.attributes?.original_type!=='obb');
  const [tool,setTool]=useState<Tool>('sam'),[sign,setSign]=useState<0|1>(1);
  const [prompt,setPrompt]=useState<Prompt>(pristine),[manual,setManual]=useState<Pt[]>([]);
+ const [refining,setRefining]=useState(false);
  const [choices,setChoices]=useState<Candidate[]>([]),[index,setIndex]=useState(0);
  const [preparing,setPreparing]=useState('图像编码中…'),[latency,setLatency]=useState(0);
  const [waiting,setWaiting]=useState(false),[editing,setEditing]=useState(false);
@@ -74,20 +77,35 @@ export function SamCanvas(props:Props){
  const live=useRef(true),id=useRef(0),gesture=useRef<Gesture|null>(null);
  const cur=useRef<Pt|null>(null),raw=useRef(false),space=useRef(false);
  const view=useRef<Fit>({x:0,y:0,s:1}),anim=useRef(0);
+ const autoFit=useRef(true);
  const past=useRef<Prompt[]>([]),future=useRef<Prompt[]>([]);
  const preview=choices[index];
  const pending=!!(prompt.box||prompt.points.length||manual.length||editing);
  const selectedPoly=selectedItem?.polygon;
  const canEdit=!!(allowed&&selectedPoly);
- const currentClass=selectedItem?.class_id??props.classId;
- const group=selectedItem?.kind??props.kind;
+ // Keep selection available for vertex and brush edits without reusing a
+ // finished contour's ID or mask for the next independent drawing.
+ const fresh=task==='segment'&&selectedItem?.type==='polygon'&&(tool==='draw'||(tool==='sam'&&!refining));
+ const target=fresh?undefined:selectedItem;
+ const currentClass=target?.class_id??props.classId;
+ const group=target?.kind??props.kind;
  const className=classes.find(o=>o.id===currentClass)?.name??'未选择类别';
  const material=classes.find(o=>o.name==='surrounding_material'||o.name==='material');
  const byClass=Object.fromEntries(classes.map(c=>[c.id,c.name]));
  const oldPrompts=selectedItem?.attributes?.sam3 as Prompt|undefined;
- const polyObb=preview?enclosingOBB(preview.polygon):selectedItem?.obb;
- const regions=foreignRegions(props.all,props.protocol,byClass,image);
- const currentCapsule=polyObb&&group==='foreign'?clawCapsule(polyObb,className,image.width,image.height):null;
+ // Only the edited part changes in a preview. Its siblings still contribute to the shared geometry.
+ const all=preview&&target?.type==='polygon'
+  ?props.all.map(a=>a.id===target.id?{...a,polygon:preview.polygon,obb:undefined}:a):props.all;
+ const linked=task==='segment'?linkedContourBoxes(all):new Map<string,OBB>();
+ const regions=foreignRegions(all,props.protocol,byClass,image,linked);
+ const selectedKey=selectedItem&&instanceKey(selectedItem);
+ const selectedBox=selectedKey?linked.get(selectedKey):undefined;
+ const polyObb=preview?(target&&selectedBox)||enclosingOBB(preview.polygon):selectedBox??selectedItem?.obb;
+ const currentCapsule=preview
+  ?polyObb&&group==='foreign'&&!target?.ignore?clawCapsule(polyObb,className,image.width,image.height):null
+  :regions.find(r=>r.instance_id===selectedKey)?.capsule;
+ const highlighted=new Set(props.highlightIds);
+ const visible=(a:Annotation)=>!solo||!selectedKey||instanceKey(a)===selectedKey||highlighted.has(a.id);
  const oldRef=useRef({selection:selected,classId:props.classId,kind:props.kind});
  const size=()=>[screen.current!.clientWidth,screen.current!.clientHeight];
  const toScreen=([x,y]:Pt):Pt=>[x*view.current.s+view.current.x,y*view.current.s+view.current.y];
@@ -97,6 +115,7 @@ export function SamCanvas(props:Props){
  const repaint=useRef(()=>{});
  function paint(){if(!anim.current)anim.current=requestAnimationFrame(()=>{anim.current=0;repaint.current()})}
  function changeZoom(anchor:Pt,factor:number){
+   autoFit.current=false;
    const p=toImage(anchor),s=clamp(view.current.s*factor,.08,32);
    view.current={s,x:anchor[0]-p[0]*s,y:anchor[1]-p[1]*s};setZoom(Math.round(s*100));paint();
  }
@@ -105,6 +124,7 @@ export function SamCanvas(props:Props){
    const [w,h]=size();let a=0,b=0,c=image.width,d=image.height;
    const roi=currentCapsule??regions.find(x=>x.id===selected)?.capsule??regions[0]?.capsule;
    const points=preview?.polygon||selectedPoly||(selectedItem?.obb?obbCorners(selectedItem.obb):null);
+   autoFit.current=!(mode==='item'&&points||mode==='roi'&&roi);
    if(mode==='item'&&points){
      const x=points.map(p=>p[0]),y=points.map(p=>p[1]);
      a=Math.min(...x)-18;b=Math.min(...y)-18;c=Math.max(...x)+18;d=Math.max(...y)+18
@@ -121,7 +141,7 @@ export function SamCanvas(props:Props){
    return payload;
  }
  function reset(){
-   id.current++;setWaiting(false);setChoices([]);setIndex(0);setPrompt(pristine());setManual([]);setMsg('');setSign(1);
+   id.current++;setWaiting(false);setChoices([]);setIndex(0);setPrompt(pristine());setManual([]);setMsg('');setSign(1);setRefining(false);
    past.current=[];future.current=[];gesture.current=null;
  }
  function chooseTool(t:Tool){
@@ -131,14 +151,14 @@ export function SamCanvas(props:Props){
  }
  function newItem(){
    if(editing||pending&&!window.confirm('放弃预览并新建实例？'))return;
-   reset();props.onSelect(null);setTool('sam')
+   reset();setSolo(false);props.onSelect(null);setTool('sam')
  }
  async function run(p:Prompt,remember=true){
    if(p.points.length>48){setMsg('每次分割最多添加 48 个点');return}
    if(remember){past.current.push(prompt);future.current=[]}
    const token=++id.current;
    setPrompt(p);setChoices([]);setIndex(0);setMsg('');
-   if(!p.box&&!p.points.some(q=>q[2])){setWaiting(false);return}
+   if(!p.box&&!p.points.some(q=>q[2])){setWaiting(false);setRefining(false);return}
    setWaiting(true);
    try{
      const r=await post<{candidates:Candidate[],took_ms:number}>('predict',p);
@@ -165,11 +185,11 @@ export function SamCanvas(props:Props){
    try{
      const {obb}=await post<{obb:OBB}>('fit',{polygon:poly});
      if(!live.current||id.current!==token)return;
-     const attrs={...(selectedItem?.attributes??{})};
-     if(selectedItem?.obb&&!attrs.before_segmentation_obb&&!selectedItem.polygon)attrs.before_segmentation_obb=selectedItem.obb;
+     const attrs:AnnotationDraft['attributes']=guide?{sam3_guide_id:selectedItem!.id}:{...(target?.attributes??{})};
+     if(target?.obb&&!attrs.before_segmentation_obb&&!target.polygon)attrs.before_segmentation_obb=target.obb;
      if(candidate)attrs.sam3={...prompt,score:candidate.score,token:candidate.token,raw_png:candidate.raw_png,edited:false};
      else if(attrs.sam3)attrs.sam3={...(attrs.sam3 as object),edited:true};
-     const base=selectedItem;
+     const base=target;
      let fitted=obb;
      if(task==='obb'&&obbCorners(obb).some(([x,y])=>x<-.001||y<-.001||x>image.width+.001||y>image.height+.001)){
        const xs=poly.map(q=>q[0]),ys=poly.map(q=>q[1]),x0=Math.min(...xs),y0=Math.min(...ys),x1=Math.max(...xs),y1=Math.max(...ys);
@@ -177,11 +197,12 @@ export function SamCanvas(props:Props){
        if(!window.confirm('拟合旋转框超出了原图。保留轮廓并用轴对齐外框保存 OBB？'))return;
      }
      if(task==='obb'&&Math.min(fitted.width,fitted.height)<3)throw Error('框过窄，请检查所选区域。');
-     const item:AnnotationDraft={id:base?.id??crypto.randomUUID(),class_id:currentClass,instance_id:base?.instance_id,
+     const item:AnnotationDraft={id:guide?crypto.randomUUID():base?.id??crypto.randomUUID(),class_id:currentClass,instance_id:base?.instance_id,
          type:task==='obb'?'obb':'polygon',kind:group,source:candidate?'sam':'manual',polygon:poly,obb:fitted,
          ignore:base?.ignore,occluded:base?.occluded,visible_fraction:base?.visible_fraction,attributes:attrs};
      props.onCommit(item);reset();
-     notice('已更新轮廓与 OBB，请按 Ctrl+S 保存。')
+     if(!base)setSolo(false);
+     notice(base?'已更新轮廓与 OBB，请按 Ctrl+S 保存。':'已新增独立轮廓，可继续绘制。按 Ctrl+S 保存。')
    }catch(e){if(live.current)setMsg((e as Error).message)}
    finally{if(live.current)setEditing(false)}
  }
@@ -198,7 +219,8 @@ export function SamCanvas(props:Props){
  useEffect(()=>{
   live.current=true;let disposed=false;
   const img=new Image();img.onload=()=>{if(!disposed){photo.current=img;paint()}};img.src=apiUrl(image.file_url);
-  const resize=new ResizeObserver(()=>fit('full'));resize.observe(screen.current!);
+  // The editing toolbar can reflow during a commit. Only refit in full-image mode.
+  const resize=new ResizeObserver(()=>autoFit.current?fit('full'):paint());resize.observe(screen.current!);
   const el=screen.current!;
   function wheel(e:WheelEvent){e.preventDefault();if(gesture.current)return;const b=el.getBoundingClientRect();changeZoom([e.clientX-b.left,e.clientY-b.top],Math.exp(-Math.sign(e.deltaY)*.18))}
   el.addEventListener('wheel',wheel,{passive:false});
@@ -236,14 +258,25 @@ export function SamCanvas(props:Props){
     if(bright&&!raw.current)ctx.filter='brightness(1.65)';
     ctx.drawImage(photo.current!,v.x,v.y,image.width*v.s,image.height*v.s);ctx.filter='none';
     if(raw.current)return;
-    for(const r of regions)if(!(r.id===selected&&preview))roi(r.capsule);
+    for(const r of regions)if(!(target&&preview&&r.instance_id===selectedKey))roi(r.capsule);
     if(preview&&currentCapsule)roi(currentCapsule);
+    const drawn=new Set<string>();
     for(const a of items){
      const hi=a.id===selected;
-     if((!hi&&solo)||(preview&&hi))continue;
+     if(!visible(a)||(preview&&hi&&!fresh))continue;
      const ink=a.ignore?'#b0b7c0':a.kind==='foreign'?'#32e5c0':'#ffbd50';
-     if(a.obb&&(showObb||!a.polygon))ring(obbCorners(a.obb),hi?'#ffeb84':a.polygon?'#ffe9b591':ink,'',hi?2:1.3,a.polygon?[5,4]:[]);
-     if(a.polygon)ring(hi&&g?.poly?g.poly:a.polygon,hi?'#8afff3':ink,ink+(hi?'4a':'18'),hi?2.2:1.2)
+     const key=instanceKey(a),shared=linked.get(key);
+     if(shared){
+       if(showObb&&!drawn.has(key)&&!(preview&&target&&selectedKey===key)){
+         ring(obbCorners(shared),key===selectedKey?'#ffeb84':'#ffda68','',1.6,[6,4]);
+         drawn.add(key);
+       }
+     }else if(a.obb&&(showObb||!a.polygon))ring(obbCorners(a.obb),hi?'#ffeb84':a.polygon?'#ffe9b591':ink,'',hi?2:1.3,a.polygon?[5,4]:[]);
+     if(a.polygon){
+       const poly=hi&&g?.poly?g.poly:a.polygon;
+       if(highlighted.has(a.id))ring(poly,'#ffda68','#ffda6844',3);
+       else ring(poly,hi?'#8afff3':ink,ink+(hi?'4a':'18'),hi?2.2:1.2)
+     }
     }
     if(preview){
      if(showObb&&polyObb)ring(obbCorners(polyObb),'#ffda68','',1.6,[6,4]);
@@ -278,7 +311,7 @@ export function SamCanvas(props:Props){
     }
    }
    artwork();
-   if(pointer&&lens&&w>390&&!space.current&&!raw.current&&tool!=='pan'){
+   if(pointer&&lens&&w>390&&!space.current&&!raw.current&&tool!=='pan'&&g?.mode!=='pan'){
      const [a,b]=pointer,x=a>w-160?a-91:a+91,y=clamp(b-56,69,h-69);
      ctx.save();ctx.beginPath();ctx.arc(x,y,60,0,Math.PI*2);ctx.clip();ctx.fillStyle='#102633';ctx.fillRect(x-60,y-60,120,120);
      ctx.translate(x,y);ctx.scale(2.7,2.7);ctx.translate(-a,-b);artwork(true);ctx.restore();
@@ -293,7 +326,7 @@ export function SamCanvas(props:Props){
  }
  function pickAt(p:Pt){
   const x=toImage(p);
-  return items.filter(a=>!solo||a.id===selected).map(a=>{
+  return items.filter(visible).map(a=>{
    const poly=a.polygon||a.obb&&obbCorners(a.obb)||[];
    let inside=false,area=0;
    poly.forEach((q,i)=>{
@@ -310,6 +343,7 @@ export function SamCanvas(props:Props){
   cur.current=s;e.currentTarget.focus({preventScroll:true});e.currentTarget.setPointerCapture(e.pointerId);
   const start=(mode:string,other:Partial<Gesture>={})=>{gesture.current={mode,start:s,current:s,...other};paint()};
   if(space.current||e.button===1||tool==='pan'){start('pan');return}
+  if(tool==='sam'&&right){start('right');return}
   if(xy[0]<0||xy[1]<0||xy[0]>=image.width||xy[1]>=image.height)return;
   if(tool==='nodes'){
     const near=canEdit?nearest(selectedPoly!.map(toScreen),s):null;
@@ -328,7 +362,7 @@ export function SamCanvas(props:Props){
     return;
   }
   if(!currentClass||selected&&!allowed){setMsg('先选择绘制类别并新建，或选中可编辑实例。');return}
-  if(tool==='sam'){if(right)promptPoint(p,0);else start('box')}
+  if(tool==='sam')start('box');
   else if(tool==='draw'){
     if(right)rollback();
     else if(manual.length>2&&distance(s,toScreen(manual[0]))<10)accept();
@@ -336,11 +370,22 @@ export function SamCanvas(props:Props){
   }else if(canEdit&&!right)start(tool,{stroke:[p]});
   else setMsg('先用“修顶点”选中已有轮廓，或为当前框分割并确认。')
  }
+ function pan(g:Gesture,s:Pt){
+  // Ignore click jitter in screen pixels. Once dragging, returning to the start is still a pan.
+  if(g.mode==='right'){
+    if(distance(g.start,s)<=4)return;
+    g.mode='pan'
+  }
+  if(s[0]===g.current[0]&&s[1]===g.current[1])return;
+  autoFit.current=false;
+  view.current.x+=s[0]-g.current[0];view.current.y+=s[1]-g.current[1];
+  g.current=s
+ }
  function move(e:React.PointerEvent<HTMLCanvasElement>){
   if(!e.isPrimary)return;
   const s=position(e),g=gesture.current,p=pixel(s);cur.current=s;
-  if(g){
-    if(g.mode==='pan'){view.current.x+=s[0]-g.current[0];view.current.y+=s[1]-g.current[1]}
+  if(g?.mode==='pan'||g?.mode==='right')pan(g,s);
+  else if(g){
     if(g.mode==='node'&&distance(g.start,s)>1)g.poly![g.vertex!]=p;
     if(g.mode==='move'&&selectedPoly){
       const xs=selectedPoly.map(a=>a[0]),ys=selectedPoly.map(a=>a[1]);
@@ -356,7 +401,16 @@ export function SamCanvas(props:Props){
  function up(e:React.PointerEvent<HTMLCanvasElement>){
   const g=gesture.current;if(!g||!e.isPrimary)return;
   gesture.current=null;const s=position(e),p=pixel(s);
-  if(g.mode==='box'){
+  if(g.mode==='pan'||g.mode==='right'){
+    pan(g,s);
+    if(g.mode==='right'){
+      const [x,y]=toImage(g.start);
+      if(x>=0&&y>=0&&x<image.width&&y<image.height){
+        if(!currentClass||selected&&!allowed)setMsg('先选择绘制类别并新建，或选中可编辑实例。');
+        else promptPoint(pixel(g.start),0)
+      }
+    }
+  }else if(g.mode==='box'){
     const b=rect(pixel(g.start),p);
     if(distance(s,g.start)>6&&Math.min(b[2]-b[0],b[3]-b[1])>=3)void run({...prompt,box:b});
     else promptPoint(p,sign)
@@ -403,16 +457,16 @@ export function SamCanvas(props:Props){
     {tool==='sam'&&<>
      <button onClick={()=>setSign(1)} aria-pressed={sign===1}>＋ 正点</button>
      <button onClick={()=>setSign(0)} aria-pressed={sign===0}>− 负点</button>
-     {allowed&&!pending&&oldPrompts&&(oldPrompts.box||oldPrompts.points?.length>0)&&<button onClick={()=>void run({points:oldPrompts.points??[],box:oldPrompts.box})}>继续补点</button>}
+     {allowed&&!pending&&oldPrompts&&(oldPrompts.box||oldPrompts.points?.length>0)&&<button onClick={()=>{setRefining(true);void run({points:oldPrompts.points??[],box:oldPrompts.box})}}>继续补点</button>}
      {allowed&&!pending&&selectedItem?.obb&&<button onClick={()=>{
        const p=obbCorners(selectedItem.obb!),xs=p.map(v=>v[0]),ys=p.map(v=>v[1]);
        const a=bound([Math.min(...xs),Math.min(...ys)]),b=bound([Math.max(...xs),Math.max(...ys)]);
        const [x,y]=bound([selectedItem.obb!.cx,selectedItem.obb!.cy]);
-       void run({points:[[x,y,1]],box:rect(a,b)})
+       setRefining(true);void run({points:[[x,y,1]],box:rect(a,b)})
      }}>用选中框分割</button>}
     </>}
     {brushMode&&<label>半径 <input type="range" min="2" max="48" value={radius} onChange={e=>setRadius(+e.target.value)}/>{radius} px</label>}
-    <strong>{selectedItem?'更新':'新增'} · {className}</strong>
+    <strong>{target?'更新':'新增'} · {className}</strong>
     <label><input type="checkbox" checked={showObb} onChange={e=>setShowObb(e.target.checked)}/>OBB</label>
     <label><input type="checkbox" checked={solo} onChange={e=>setSolo(e.target.checked)}/>仅选中</label>
     <label><input type="checkbox" checked={lens} onChange={e=>setLens(e.target.checked)}/>放大镜</label>
@@ -422,6 +476,7 @@ export function SamCanvas(props:Props){
    <canvas ref={screen} aria-label="SAM3 分割画布" tabIndex={0} onContextMenu={e=>e.preventDefault()}
     onPointerDown={down} onPointerMove={move} onPointerUp={up}
     onPointerLeave={()=>{if(!gesture.current){cur.current=null;paint()}}}
+    onLostPointerCapture={()=>{if(gesture.current){gesture.current=null;paint()}}}
     onPointerCancel={()=>{gesture.current=null;paint()}}/>
    <div className="samZoom">
     <button onClick={()=>zoomCenter(.8)}>−</button><span>{zoom}%</span><button onClick={()=>zoomCenter(1.25)}>＋</button>

@@ -41,8 +41,21 @@ def iou(first,second):
     return float(np.count_nonzero(ma&mb)/union) if union else 0,"pixel_mask_approximation"
 
 
+def _multipart_iou(first, second, image):
+    # Fill each piece separately so overlaps stay foreground and gaps stay empty.
+    def mask(parts):
+        result = np.zeros((image.height, image.width), np.uint8)
+        for part in parts:
+            cv2.fillPoly(result, [np.rint(part.polygon).astype(np.int32)], 1)
+        return result
+
+    left, right = mask(first), mask(second)
+    union = np.count_nonzero(left | right)
+    return float(np.count_nonzero(left & right) / union) if union else 0
+
+
 def _annotation_sig(items):
-    keys = ("id", "class_id", "kind", "type", "obb", "polygon", "bbox", "ignore", "visible_fraction", "occluded")
+    keys = ("id", "instance_id", "class_id", "kind", "type", "obb", "polygon", "bbox", "ignore", "visible_fraction", "occluded")
     normalized = sorted(
         [{k: item.get(k) for k in keys} for item in items],
         key=lambda item: str(item.get("id") or ""),
@@ -90,20 +103,28 @@ def submit_double_review(session,image_id,reviewer,annotations,expected_version)
     secondary=[AnnotationInput(**a) for a in annotations]
     for a in secondary:
         _validate_input(a,image.width,image.height)
-    def representatives(items):
+    def groups(items):
         result={}
         for a in sorted(items,key=lambda a:a.type!="obb"):
             key=a.instance_id or a.id
             if not key:raise ValidationError("instance_required","第二人复核标注须携带稳定实例 ID。")
-            result.setdefault(key,a)
+            result.setdefault(key,[]).append(a)
         return result
-    first,second=representatives(primary),representatives(secondary)
+    first,second=groups(primary),groups(secondary)
     diffs=[]
     for key in sorted(first.keys() & second.keys()):
-        a,b=first[key],second[key]
-        score,iou_mode=iou(points(a),points(b))
-        passed=score>=.85 and a.class_id==b.class_id and a.kind==b.kind and a.ignore==b.ignore
-        diffs.append({"instance_id":key,"iou":score,"iou_mode":iou_mode,"passed":passed,"class_equal":a.class_id==b.class_id,"kind_equal":a.kind==b.kind,"ignore_equal":a.ignore==b.ignore})
+        left, right = first[key], second[key]
+        a, b = left[0], right[0]
+        if len(left)+len(right)>2 and all(p.type=="polygon" for p in left+right):
+            score,iou_mode=_multipart_iou(left,right,image),"multipart_pixel_mask"
+            class_equal=all(p.class_id==a.class_id for p in left+right)
+            kind_equal=all(p.kind==a.kind for p in left+right)
+            ignore_equal=sorted(p.ignore for p in left)==sorted(p.ignore for p in right)
+        else:
+            score,iou_mode=iou(points(a),points(b))
+            class_equal,kind_equal,ignore_equal=a.class_id==b.class_id,a.kind==b.kind,a.ignore==b.ignore
+        passed=score>=.85 and class_equal and kind_equal and ignore_equal
+        diffs.append({"instance_id":key,"iou":score,"iou_mode":iou_mode,"passed":passed,"class_equal":class_equal,"kind_equal":kind_equal,"ignore_equal":ignore_equal})
     missing_primary=sorted(first.keys()-second.keys());missing_secondary=sorted(second.keys()-first.keys())
     result={"mode":mode,"primary_saved_at":primary_saved_at.isoformat() if primary_saved_at else None,"reviewer":reviewer,"primary_reviewer":primary_reviewer,"threshold":.85,"diffs":diffs,"unmatched_primary":missing_primary,"unmatched_secondary":missing_secondary,"passed":not missing_primary and not missing_secondary and all(d["passed"] for d in diffs)}
     records=list(image.review.get("double_review") or [])

@@ -386,6 +386,94 @@ def test_new_material_ignore_threshold_and_square_angle_metadata(client):
     assert a["obb"]["angle"]==30
 
 
+def test_segment_reclassifies_guide_from_contour_only(client):
+    ds, cls, img, _ = setup_image(client, "segment")
+    root = f"/api/datasets/{ds['id']}"
+    url = f"{root}/images/{img['id']}/annotations"
+    rod = client.post(root + "/classes", json={"name": "rockbolt"}).json()
+    material = client.post(root + "/classes", json={"name": "surrounding_material"}).json()
+    guide = seed_reference(client, ds, img, {
+        "id": "guide", "instance_id": "one", "type": "obb", "kind": "foreign", "class_id": cls["id"],
+        "obb": {"cx": 50, "cy": 50, "width": 50, "height": 10, "angle": 0},
+        "attributes": {"sam3_guide": True, "source_annotation_id": "original", "segmentation_ground_truth": False},
+    })
+    contour = {"id": "p", "instance_id": "one", "type": "polygon", "kind": "foreign", "class_id": cls["id"],
+               "polygon": [[25,45],[75,45],[74,55],[26,55]], "attributes": {"sam3_guide_id": "guide"}}
+
+    def save(version, *items):
+        return client.put(url, json={"annotations": items, "expected_version": version})
+
+    assert save(0, guide, contour).status_code == 200
+    for version, target, kind in [(1, rod, "foreign"), (2, material, "material")]:
+        saved = {a["type"]: a for a in client.get(url).json()}
+        changed = dict(saved["polygon"], class_id=target["id"], kind=kind)
+        response = save(version, changed, saved["obb"])
+        assert response.status_code == 200, response.text
+        assert response.json() == client.get(url).json()
+        for a in response.json():
+            assert (a["class_id"], a["kind"], a["label"]) == (target["id"], kind, target["name"])
+            if a["type"] == "obb":
+                assert a["obb"] == guide["obb"] and a["attributes"] == guide["attributes"]
+        assert save(version, changed, saved["obb"]).status_code == 409
+
+    saved = {a["type"]: a for a in client.get(url).json()}
+    box, poly = saved["obb"], saved["polygon"]
+    assert save(3, poly).status_code == 422
+    assert save(3, dict(box, obb=dict(box["obb"], cx=51)), poly).status_code == 422
+    assert save(3, dict(box, class_id=cls["id"]), poly).status_code == 422
+    assert save(3, box, poly, dict(poly, id="p2", class_id=cls["id"])).status_code == 422
+    assert {a["type"]: a for a in client.get(url).json()} == saved
+
+
+def test_segment_link_review_and_unlink(client):
+    ds, cls, img, _ = setup_image(client, "segment")
+    root = f"/api/datasets/{ds['id']}"
+    url = f"{root}/images/{img['id']}"
+    parts = [
+        dict(id=name, instance_id=name, type="polygon", class_id=cls["id"], kind="foreign",
+             polygon=[[x, 45], [x+20, 45], [x+20, 55], [x, 55]], occluded=True)
+        for name, x in (("left", 5), ("right", 75))
+    ]
+
+    def save(version, annotations):
+        response = client.put(url+"/annotations", json={
+            "annotations": annotations, "expected_version": version, "review": {"reviewer": "primary"},
+        })
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    before = save(0, parts)
+    assert len(client.get(url+"/review").json()["rois"]) == 2
+    assert client.patch(url+"/review", json={"expected_version": 1, "review": {"segmentation_reviewed": True}}).status_code == 200
+    linked = save(2, [dict(a, instance_id="left") for a in before])
+    assert {a["id"]:a["polygon"] for a in linked} == {a["id"]:a["polygon"] for a in before}
+    check = client.get(url+"/review").json()
+    assert not check["review"]["segmentation_reviewed"]
+    roi, = check["rois"]
+    assert roi["cx"] == pytest.approx(50) and roi["cy"] == pytest.approx(50)
+    assert roi["instance_id"] == "left"
+    report = client.get(root+"/quality/report").json()
+    assert report["summary"]["annotation_count"] == report["class_distribution"][0]["count"] == 1
+    response = client.post(url+"/double-review", json={
+        "expected_version": 3, "reviewer": "second", "annotations": linked[:1],
+    })
+    result = response.json()["result"]
+    assert not result["passed"] and result["diffs"][0]["iou"] == pytest.approx(.5)
+    assert save(4, before)
+    assert len(client.get(url+"/review").json()["rois"]) == 2
+
+
+def test_segment_material_minimum_uses_both_fragments(client):
+    ds, cls, img, _ = setup_image(client, "segment")
+    url = f"/api/datasets/{ds['id']}/images/{img['id']}/annotations"
+    parts = [dict(id=str(x), instance_id="particle", type="polygon", class_id=cls["id"], kind="material",
+                  polygon=[[x, 20], [x+12, 20], [x+12, 30], [x, 30]]) for x in (10, 44)]
+    saved = client.put(url, json={"expected_version":0,"annotations":parts}).json()
+    assert len(saved)==2 and not any(a["ignore"] for a in saved)
+    separated = [dict(a,instance_id=a["id"]) for a in saved]
+    assert all(a["ignore"] for a in client.put(url, json={"expected_version":1,"annotations":separated}).json())
+
+
 def test_same_instance_cannot_have_conflicting_semantics(client):
     ds,cls,img,_=setup_image(client)
     cls2=client.post(f"/api/datasets/{ds['id']}/classes",json={"name":"material"}).json()

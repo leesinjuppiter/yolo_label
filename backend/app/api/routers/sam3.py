@@ -125,6 +125,25 @@ def fit(body:dict,image=Depends(page)):
     validate_polygon(poly.tolist(),image.width,image.height)
     return dict(obb=enclosing_obb(poly.tolist()))
 
+def _part_metadata(archive, annotation, filename):
+    prompt = annotation.attributes.get("sam3")
+    prompt = dict(prompt) if isinstance(prompt, dict) else {}
+    raw = prompt.pop("raw_png", None)
+    raw_path = None
+    if isinstance(raw, str) and len(raw) < 3000000:
+        try:
+            data = base64.b64decode(raw, validate=True)
+            if data.startswith(b"\x89PNG\r\n\x1a\n"):
+                raw_path = "raw/" + filename
+                archive.writestr(raw_path, data)
+        except ValueError:
+            pass
+    return dict(id=annotation.id, polygon=annotation.polygon, raw=raw_path, prompt=prompt,
+                stored_obb=annotation.obb.model_dump() if annotation.obb else None,
+                ignore=annotation.ignore, occluded=annotation.occluded,
+                visible_fraction=annotation.visible_fraction, source=annotation.source)
+
+
 def archive_frame(image,session):
     """Per-frame research archive. No training export or review status implied."""
     meta=dict(image_id=image.id,file_name=image.file_name,width=image.width,height=image.height,
@@ -132,31 +151,40 @@ def archive_frame(image,session):
     seg=[];boxes=[];skipped=[]
     stream=io.BytesIO()
     with zipfile.ZipFile(stream,'w',compression=zipfile.ZIP_DEFLATED,compresslevel=3) as z:
+        instances = {}
         for a in list_annotations(session,image.id):
             if not a.polygon or a.attributes.get('original_type')=='obb' or a.attributes.get('clipped_quadrilateral'):
                 skipped.append(a.id)
                 continue
-            obb=enclosing_obb(a.polygon)
-            link=dict(id=a.id,instance_id=a.instance_id,class_id=a.class_id,label=a.label,kind=a.kind,
-                      ignore=a.ignore,source=a.source,visible_fraction=a.visible_fraction,occluded=a.occluded)
-            capsule=claw_capsule(obb,a.label,image.width,image.height) if a.kind=='foreign' and not a.ignore else None
-            boxes.append(dict(**link,obb=obb,stored_obb=a.obb.model_dump() if a.obb else None,capsule=capsule))
-            name=f'masks/{len(seg):04}.png'
+            instances.setdefault(a.instance_id or a.id, []).append(a)
+        for instance_id, parts in instances.items():
+            a = parts[0]
+            obb = enclosing_obb([point for part in parts for point in part.polygon])
+            ignored = all(part.ignore for part in parts)
+            fraction = a.visible_fraction if all(p.visible_fraction == a.visible_fraction for p in parts) else None
+            link = dict(id=a.id, instance_id=instance_id, class_id=a.class_id, label=a.label, kind=a.kind,
+                        ignore=ignored, source=a.source, visible_fraction=fraction, occluded=any(p.occluded for p in parts))
+            if len(parts) > 1:
+                link["annotation_ids"] = [p.id for p in parts]
+            capsule=claw_capsule(obb,a.label,image.width,image.height) if a.kind=='foreign' and not ignored else None
+            stem = f'{len(seg):04}'
+            name = f'masks/{stem}.png'
             mask=np.zeros((image.height,image.width),np.uint8)
-            cv2.fillPoly(mask,[np.rint(a.polygon).astype('int32')],255)
+            records = []
+            for index, part in enumerate(parts):
+                # Fill each independently. Passing all parts at once would erase overlaps.
+                cv2.fillPoly(mask,[np.rint(part.polygon).astype('int32')],255)
+                filename = f"{stem}.png" if len(parts) == 1 else f"{stem}_{index:04}.png"
+                records.append(_part_metadata(z, part, filename))
             z.writestr(name,cv2.imencode('.png',mask)[1].tobytes())
-            prompt=dict(a.attributes.get('sam3') or {}) if isinstance(a.attributes.get('sam3'),dict) else {}
-            raw=prompt.pop('raw_png',None)
-            raw_path=None
-            if isinstance(raw,str) and len(raw)<3000000:
-                try:
-                    data=base64.b64decode(raw,validate=True)
-                    if data.startswith(b'\x89PNG\r\n\x1a\n'):
-                        raw_path='raw/'+name.split('/')[1]
-                        z.writestr(raw_path,data)
-                except ValueError:
-                    pass
-            seg.append(dict(**link,polygon=a.polygon,mask=name,raw=raw_path,prompt=prompt))
+            if len(parts) == 1:
+                record = records[0]
+                seg.append(dict(**link,polygon=a.polygon,mask=name,raw=record["raw"],prompt=record["prompt"]))
+                stored = record["stored_obb"]
+            else:
+                seg.append(dict(**link,mask=name,parts=records))
+                stored = None
+            boxes.append(dict(**link,obb=obb,stored_obb=stored,capsule=capsule))
         meta.update(skipped_without_contour=skipped)
         for name,rows in (('polygon',seg),('obb',boxes)):
             z.writestr(name+'.json',json.dumps(dict(**meta,items=rows),ensure_ascii=False))

@@ -4,10 +4,21 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import App from './App';
 import type {Annotation} from './types';
+import type {AnnotationDraft} from './annotation/AnnotationCanvas';
 import {api} from './api/client';
 
-vi.mock('./annotation/AnnotationCanvas',()=>({AnnotationCanvas:({annotations,onChange}:{annotations:Annotation[];onChange:(a:Annotation[])=>void})=> <div>画布<button onClick={()=>onChange(annotations.filter(a=>a.type==='obb'))}>模拟画布更新</button><button onClick={()=>onChange(annotations.map(a=>a.type==='polygon'?{...a,type:'obb',polygon:null,obb:{cx:10,cy:5,width:20,height:10,angle:0},attributes:{...a.attributes,original_polygon:a.polygon,reconstructed_from:'clipped_obb',clipped_quadrilateral:false,segmentation_ground_truth:false}}:a))}>模拟显式重建</button><button onClick={()=>onChange(annotations.map(a=>a.obb?{...a,obb:{...a.obb,angle:a.obb.angle+.1}}:a))}>模拟角度微调</button></div>}));
-vi.mock('./api/client',()=>({apiUrl:(s:string)=>s,api:{listDatasets:vi.fn(),deleteDataset:vi.fn(),listClasses:vi.fn(),updateClass:vi.fn(),listImages:vi.fn(),annotations:vi.fn(),review:vi.fn(),quality:vi.fn(),save:vi.fn(),saveTime:vi.fn(),sample:vi.fn(),doubleReview:vi.fn(),createDataset:vi.fn(),importArchive:vi.fn(),exportToLocal:vi.fn()}}));
+vi.mock('./annotation/AnnotationCanvas',()=>({
+ AnnotationCanvas:({annotations,onChange}:{annotations:Annotation[];onChange:(a:AnnotationDraft[])=>void})=>{
+  const drafts=annotations.map(a=>({...a,bbox:a.bbox??undefined,obb:a.obb??undefined,polygon:a.polygon??undefined}));
+  return <div>画布
+   <button onClick={()=>onChange([...drafts,{id:'draft-new',type:'polygon',class_id:'c',polygon:[[53,10],[60,11],[59,28]],source:'manual'}])}>模拟新增轮廓</button>
+   <button onClick={()=>onChange(drafts.filter(a=>a.type==='obb'))}>模拟画布更新</button>
+   <button onClick={()=>onChange(drafts.map(a=>a.type==='polygon'?{...a,type:'obb',polygon:undefined,obb:{cx:10,cy:5,width:20,height:10,angle:0},attributes:{...a.attributes,original_polygon:a.polygon,reconstructed_from:'clipped_obb',clipped_quadrilateral:false,segmentation_ground_truth:false}}:a))}>模拟显式重建</button>
+   <button onClick={()=>onChange(drafts.map(a=>a.obb?{...a,obb:{...a.obb,angle:a.obb.angle+.1}}:a))}>模拟角度微调</button>
+  </div>;
+ }
+}));
+vi.mock('./api/client',()=>({apiUrl:(s:string)=>s,api:{listDatasets:vi.fn(),updateDataset:vi.fn(),deleteDataset:vi.fn(),listClasses:vi.fn(),updateClass:vi.fn(),listImages:vi.fn(),annotations:vi.fn(),review:vi.fn(),quality:vi.fn(),save:vi.fn(),saveTime:vi.fn(),sample:vi.fn(),doubleReview:vi.fn(),createDataset:vi.fn(),importArchive:vi.fn(),exportToLocal:vi.fn()}}));
 const dataset={id:'ds',name:'测试任务',protocol:'claw_capsule_v2',task_type:'obb',image_count:1,class_count:1,annotated_image_count:0,state_counts:{negative:1},description:null};
 const image={id:'im',file_name:'coal.jpg',file_url:'/image',width:100,height:80,status:'negative',split:'train',review:{label_state:'negative' as const,foreign_reviewed:true,negative:true,roi_reviewed:false,reviewer:'甲'},version:1};
 let root:Root,container:HTMLDivElement;
@@ -27,6 +38,123 @@ async function openMiddleImage(){
  await open();await click('coal.jpg');
 }
 describe('任务标注流程',()=>{
+ describe('实例分割轮廓关联',()=>{
+  const contour=(id:string,x:number)=>({
+   id,instance_id:'instance-'+id,class_id:'c',type:'polygon',kind:'foreign',source:'manual',occluded:false,
+   polygon:[[x,10],[x+12,10],[x+12,28],[x,28]],attributes:{origin:id}
+  });
+  beforeEach(()=>{
+   vi.mocked(api.listDatasets).mockResolvedValue([{...dataset,task_type:'segment'} as never]);
+   vi.mocked(api.listClasses).mockResolvedValue([
+    {id:'c',name:'foreign',class_index:0,color:'#ffaa00',default_kind:'foreign'},
+    {id:'m',name:'surrounding_material',class_index:1,color:'#ffee00',default_kind:'material'}
+   ]);
+   vi.mocked(api.annotations).mockResolvedValue([contour('a',2),contour('b',30),contour('c',60)] as never);
+  });
+  const choice=(index:number)=>container.querySelectorAll<HTMLInputElement>('.link-choice input')[index-1];
+  const check=async(index:number)=>act(async()=>choice(index).click());
+  const linked=()=>container.querySelectorAll('.linked-instance .shape-row');
+  const saved=()=>vi.mocked(api.save).mock.calls[0][2] as Annotation[];
+  it('keeps the existing append control safe for unsaved polygons and locked guide references',async()=>{
+   vi.mocked(api.annotations).mockResolvedValue([
+    {...contour('draft-parent',1),instance_id:undefined},
+    contour('b',30),{...contour('b',30),type:'obb',id:'guide',attributes:{sam3_guide:true}}
+   ] as never);
+   await open();await click('coal.jpg');
+   await click('2. foreign');expect((await click('为此实例补画关联轮廓')).disabled).toBe(true);
+   await click('1. foreign');await click('为此实例补画关联轮廓');
+   await click('模拟新增轮廓');expect(linked()).toHaveLength(2);
+   expect(container.textContent).not.toContain('新绘制的轮廓将关联实例');
+   await click('保存 Ctrl+S');
+   const parts=saved().filter(a=>a.type==='polygon'&&a.id.startsWith('draft-'));
+   expect(parts).toHaveLength(2);expect(parts[0].instance_id).toBeTruthy();
+   expect(parts[0].instance_id).not.toContain('draft-');
+   expect(parts[1].instance_id).toBe(parts[0].instance_id);
+   expect(parts.every(a=>a.occluded)).toBe(true);
+  });
+  it('links three contours in one undo step and keeps per-part geometry and IDs',async()=>{
+   await open();await click('coal.jpg');await click('关联');
+   await check(2);await check(1);await check(3);
+   await click('保存 Ctrl+S');expect(api.save).not.toHaveBeenCalled();
+   await click('关联为同一实例');expect(linked()).toHaveLength(3);
+   await click('撤销');expect(linked()).toHaveLength(0);expect(container.querySelector('.dirty')).toBeNull();
+   await click('重做');expect(linked()).toHaveLength(3);
+   await click('保存 Ctrl+S');
+   expect(saved()).toMatchObject([contour('a',2),contour('b',30),contour('c',60)].map(a=>({...a,instance_id:'instance-b',occluded:true})));
+   expect(vi.mocked(api.save).mock.calls[0][4]).toMatchObject({segmentation_reviewed:false,label_state:'pending_foreign'});
+  });
+  it('disallows different classes, kinds, ignored, low visibility and guide-bound shapes without touching drafts',async()=>{
+   vi.mocked(api.annotations).mockResolvedValue([
+    contour('a',1),{...contour('b',14),class_id:'m'},{...contour('c',27),kind:'material'},
+    {...contour('d',40),ignore:true},{...contour('e',53),visible_fraction:.29},
+    contour('f',66),{...contour('f',66),type:'obb',id:'guide',attributes:{sam3_guide:true}},
+    {...contour('g',79),attributes:{original_type:'obb'}}
+   ] as never);
+   await open();await click('coal.jpg');await click('关联');await check(1);
+   for(const index of [2,3,4,5,6,7])expect(choice(index).disabled).toBe(true);
+   expect((await click('关联为同一实例')).disabled).toBe(true);
+   await click('取消关联选择');expect(container.querySelector('.dirty')).toBeNull();
+   await click('关联');expect(choice(1).checked).toBe(false);await pressKey('Escape');
+   expect(container.querySelectorAll('.shape-row')).toHaveLength(7);
+  });
+  it('links unsaved material parts, expands, edits, deletes one part, undoes, and unlinks',async()=>{
+   vi.mocked(api.annotations).mockResolvedValue(['a','b','c'].map((id,i)=>({
+    ...contour('draft-'+id,i*24),instance_id:undefined,kind:'material',class_id:'m'
+   })) as never);
+   await open();await click('coal.jpg');await click('关联');await check(1);await check(2);await click('关联为同一实例');
+   await click('2 个轮廓');expect(linked()).toHaveLength(0);
+   await click('2 个轮廓');expect(linked()).toHaveLength(2);
+   await act(async()=>container.querySelector<HTMLButtonElement>('[aria-label="删除标注 1.2"]')!.click());
+   expect(container.querySelectorAll('.shape-row')).toHaveLength(2);expect(linked()).toHaveLength(0);
+   await click('撤销');expect(linked()).toHaveLength(2);
+   await click('解除关联');expect(linked()).toHaveLength(0);
+   await click('保存 Ctrl+S');
+   expect(saved().map(a=>a.id)).toEqual(['draft-a','draft-b','draft-c']);
+   expect(saved()[0].instance_id).toBeTruthy();expect(saved()[1].instance_id).toBeTruthy();
+   expect(saved()[0].instance_id).not.toBe(saved()[1].instance_id);
+  });
+  it('merges a whole group with one more contour, synchronizes category and clears occlusion for all parts',async()=>{
+   await open();await click('coal.jpg');await click('关联');await check(1);await check(2);await click('关联为同一实例');
+   await click('关联');await check(1);await check(2);await click('关联为同一实例');
+   expect(linked()).toHaveLength(3);
+   await changeSelect(container.querySelector<HTMLSelectElement>('.properties fieldset select')!,'m');
+   await act(async()=>container.querySelector<HTMLInputElement>('.properties fieldset input[type=checkbox]')!.click());
+   await click('保存 Ctrl+S');
+   expect(saved()).toHaveLength(3);
+   for(const a of saved())expect(a).toMatchObject({instance_id:'instance-a',class_id:'m',kind:'material',occluded:false});
+  });
+ });
+ it('edits only the selected description, preserves counts and supports cancel, retry and clear',async()=>{
+  const original={...dataset,description:'原说明'};
+  vi.mocked(api.listDatasets).mockResolvedValue([original,{...dataset,id:'other',name:'另一数据集',description:'保留'}] as never);
+  vi.mocked(api.updateDataset).mockRejectedValueOnce(new Error('保存失败'))
+   .mockResolvedValueOnce({...dataset,description:'第一行\n第二行',state_counts:{}} as never)
+   .mockResolvedValueOnce({...dataset,state_counts:{}} as never);
+  await act(async()=>root.render(<App/>));
+  const field=()=>container.querySelector<HTMLTextAreaElement>('.description-editor textarea')!;
+  async function write(value:string){
+   await act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(field(),value);
+    field().dispatchEvent(new Event('input',{bubbles:true}));
+   });
+  }
+  await click('编辑描述');
+  expect(field().value).toBe('原说明');expect(field().maxLength).toBe(2000);
+  await write('放弃修改');await click('取消');expect(api.updateDataset).not.toHaveBeenCalled();
+  await click('编辑描述');expect(field().value).toBe('原说明');
+  await write('第一行\n第二行');await click('保存描述');
+  expect(container.querySelector('[role="alert"]')?.textContent).toBe('保存失败');
+  expect(field().value).toBe('第一行\n第二行');
+  await click('保存描述');
+  expect(api.updateDataset).toHaveBeenLastCalledWith('ds',{description:'第一行\n第二行'});
+  const cards=container.querySelectorAll('.dataset-card');
+  expect(cards[0].querySelector('p')?.textContent).toBe('第一行\n第二行');
+  expect(cards[0].textContent).toContain('阴性 1');
+  await click('编辑描述');await write('   ');await click('保存描述');
+  expect(api.updateDataset).toHaveBeenLastCalledWith('ds',{description:null});
+  expect(cards[0].querySelector('p')?.textContent).toBe('暂无描述');
+  expect(cards[1].querySelector('p')?.textContent).toBe('保留');
+ });
  it.each([['D','previous.jpg'],['d','previous.jpg'],['F','next.jpg'],['f','next.jpg']])('navigates with %s and stops at the end of the queue',async(key,filename)=>{
   await openMiddleImage();
   await pressKey(key);
@@ -177,6 +305,28 @@ describe('任务标注流程',()=>{
   await click('数据集管理');await open();await click('coal.jpg');
   expect(container.querySelector('.properties')?.textContent).toContain('分割轮廓已复核');
   expect(Array.from(container.querySelector<HTMLSelectElement>('[aria-label="复核状态筛选"]')!.options).some(o=>o.value==='segment')).toBe(true);
+ });
+ it('updates linked contours as one instance while submitting the original guide unchanged',async()=>{
+  vi.mocked(api.listDatasets).mockResolvedValue([{...dataset,task_type:'segment'} as never]);
+  vi.mocked(api.listClasses).mockResolvedValue([
+   {id:'c',name:'foreign',class_index:0,color:'#ffaa00',default_kind:'foreign'},
+   {id:'m',name:'surrounding_material',class_index:1,color:'#ffee00',default_kind:'material'}
+  ]);
+  const guide={id:'g',instance_id:'one',class_id:'c',type:'obb',kind:'foreign',obb:{cx:40,cy:30,width:40,height:12,angle:0},attributes:{sam3_guide:true}};
+  const polygon={...guide,id:'p',type:'polygon',polygon:[[20,24],[60,24],[59,36],[21,36]],attributes:{sam3_guide_id:'g'}};
+  vi.mocked(api.annotations).mockResolvedValue([guide,polygon,{...polygon,id:'linked'},{...polygon,id:'other',instance_id:'two',attributes:{}}] as never);
+  await open();await click('coal.jpg');
+  expect(container.querySelectorAll('.shape-row')).toHaveLength(3);
+  await act(async()=>container.querySelector<HTMLButtonElement>('.shape-row button')!.click());
+  await changeSelect(container.querySelector<HTMLSelectElement>('.properties fieldset select')!,'m');
+  await click('撤销');expect(container.querySelectorAll('.shape-row b')[1].textContent).toContain('foreign');
+  await click('重做');await click('保存 Ctrl+S');
+  expect(api.save).toHaveBeenCalledWith('ds','im',[
+   expect.objectContaining(guide),
+   expect.objectContaining({id:'p',class_id:'m',kind:'material'}),
+   expect.objectContaining({id:'linked',class_id:'m',kind:'material'}),
+   expect.objectContaining({id:'other',class_id:'c',kind:'foreign'})
+  ],7,expect.anything());
  });
  it('enforces 29px min long side and material kind when changing a foreign box to surrounding_material',async()=>{
   const foreignClass={id:'c-foreign',name:'rockbolt',color:'#ef4444',class_index:0,default_kind:'foreign' as const};

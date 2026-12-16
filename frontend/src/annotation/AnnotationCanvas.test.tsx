@@ -276,6 +276,26 @@ describe("AnnotationCanvas OBB interactions", () => {
 });
 
 describe("Polygon editing",()=>{
+ it("highlights the chosen parts, draws one shared OBB and capsule, and edits only one contour",async()=>{
+  const left:Annotation={...annotation,id:"left",type:"polygon",attributes:{},obb:null,polygon:[[5,10],[30,10],[30,20],[5,20]]};
+  const right:Annotation={...left,id:"right",polygon:[[65,10],[95,10],[95,20],[65,20]]};
+  const onChange=vi.fn();
+  const render=(highlightIds:string[])=>root?.render(<AnnotationCanvas image={image} classes={classes} annotations={[left,right]}
+    activeClassId="cls-1" selectedAnnotationId="right" taskType="segment" highlightIds={highlightIds} onChange={onChange}/>);
+  await act(async()=>render(["left","right"]));
+  expect(container!.querySelectorAll('[data-testid="line"]')).toHaveLength(4);
+  const boxes=container!.querySelectorAll('[data-testid="rect"][data-stroke="1.6"]');
+  expect(boxes).toHaveLength(1);
+  expect(Number(boxes[0].getAttribute('data-width'))).toBeCloseTo(90);
+  expect(container!.querySelectorAll('[data-testid="rect"][data-stroke="1.5"]')).toHaveLength(1);
+  await act(async()=>render([]));
+  expect(container!.querySelectorAll('[data-testid="line"]')).toHaveLength(2);
+  act(()=>container!.querySelector<HTMLButtonElement>('[aria-label="多边形顶点"]')!.click());
+  expect(onChange).toHaveBeenCalledWith([
+   expect.objectContaining({id:'left',polygon:left.polygon,instance_id:'inst-1'}),
+   expect.objectContaining({id:'right',polygon:[[20,15],[95,10],[95,20],[65,20]],instance_id:'inst-1'})
+  ]);
+ });
  it("moves a selected vertex while preserving OBB and instance metadata",async()=>{
   const polygon:Annotation={...annotation,id:"poly-1",type:"polygon",obb:null,attributes:{},polygon:[[10,10],[40,10],[40,30]],kind:"material",instance_id:"particle-1"};
   const onChange=vi.fn();

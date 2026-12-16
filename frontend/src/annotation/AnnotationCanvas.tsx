@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import Konva from "konva";
 import { Image as KonvaImage, Layer, Line, Rect, Stage, Transformer, Circle, Group } from "react-konva";
-import { foreignRegions, enclosingOBB } from "../utils/regions";
+import { foreignRegions, enclosingOBB, instanceKey, linkedContourBoxes } from "../utils/regions";
 import { apiUrl } from "../api/client";
 import type { Annotation, BBox, ClassLabel, ImageItem, OBB, Protocol, SamCapabilities, TaskType } from "../types";
 import { clamp, clampBBoxToImage, clampOBBToImage, MIN_MATERIAL_LONG_SIDE, MIN_SHAPE_SIZE, normalizeAngle, normalizeBBox, toOriginalPoint, zoomScrollOffset } from "../utils/geometry";
@@ -23,6 +23,7 @@ interface Props {
   annotations: Annotation[];
   activeClassId: string;
   selectedAnnotationId?: string | null;
+  highlightIds?: string[];
   onSelectAnnotation?: (id: string | null) => void;
   taskType: TaskType;
   onChange: (annotations: AnnotationDraft[]) => void;
@@ -41,11 +42,14 @@ type DrawingTool = "bbox" | "polygon" | "obb" | "sam" | "sam_point" | "pan" | "s
 
 const taskTool = (taskType: TaskType): DrawingTool => ({ detect: "bbox", segment: "polygon", obb: "obb", classify: "bbox" } satisfies Record<TaskType, DrawingTool>)[taskType];
 
-export function AnnotationCanvas({ image, classes, annotations, activeClassId, selectedAnnotationId, onSelectAnnotation, taskType, onChange, onStartSam, onSamBox, onSamPoints, samBusy = false, samCapabilities, showRoi = true, showCrop = false, protocol, activeKind = "material", regionAnnotations }: Props) {
+export function AnnotationCanvas({ image, classes, annotations, activeClassId, selectedAnnotationId, highlightIds, onSelectAnnotation, taskType, onChange, onStartSam, onSamBox, onSamPoints, samBusy = false, samCapabilities, showRoi = true, showCrop = false, protocol, activeKind = "material", regionAnnotations }: Props) {
   const [previewObb,setPreviewObb]=useState<{id:string;obb:OBB}>();
   const classNames=useMemo(()=>Object.fromEntries(classes.map(c=>[c.id,c.name])),[classes]);
   const isAutoMinMaterial = classNames[activeClassId]?.toLowerCase() === "surrounding_material" || activeKind === "material";
-  const regions=foreignRegions((regionAnnotations??annotations).map(a=>previewObb&&a.id===previewObb.id?{...a,obb:previewObb.obb}:a),protocol,classNames,{width:image.width,height:image.height});
+  const all=(regionAnnotations??annotations).map(a=>previewObb&&a.id===previewObb.id?{...a,obb:previewObb.obb}:a);
+  const linked=taskType==="segment"?linkedContourBoxes(all):new Map<string,OBB>();
+  const visibleInstances=new Set(annotations.map(instanceKey));
+  const regions=foreignRegions(all,protocol,classNames,image,linked);
   const [imageElement, setImageElement] = useState<HTMLImageElement>();
   const [tool, setTool] = useState<DrawingTool>(() => taskTool(taskType));
   const [dragStart, setDragStart] = useState<[number, number]>();
@@ -348,9 +352,16 @@ export function AnnotationCanvas({ image, classes, annotations, activeClassId, s
           >
             <Layer>
               <KonvaImage image={imageElement} width={displaySize.width} height={displaySize.height} listening={false} />
+              {[...linked].map(([id,b])=>visibleInstances.has(id)&&<Rect key={"linked-"+id}
+                x={b.cx*scale.x} y={b.cy*scale.y} width={b.width*scale.x} height={b.height*scale.y}
+                offsetX={b.width*scale.x/2} offsetY={b.height*scale.y/2} rotation={b.angle}
+                stroke="#ffda68" strokeWidth={1.6} dash={[6,4]} listening={false}/>)}
               {showRoi && regions.map(a=><Rect key={"roi-"+a.id} x={a.capsule.cx*scale.x} y={a.capsule.cy*scale.y} width={a.capsule.width*scale.x} height={a.capsule.height*scale.y} offsetX={a.capsule.width*scale.x/2} offsetY={a.capsule.height*scale.y/2} rotation={a.capsule.angle} cornerRadius={a.capsule.r*scale.x} stroke="#36c5ab" strokeWidth={1.5} dash={[8,5]} listening={false}/>)}
               {showCrop && regions.map(a=><Rect key={"crop-"+a.id} x={a.capsule.crop_box.x*scale.x} y={a.capsule.crop_box.y*scale.y} width={a.capsule.crop_box.width*scale.x} height={a.capsule.crop_box.height*scale.y} stroke="#9aa4b2" strokeWidth={1.2} dash={[6,4]} listening={false}/>)}
               <Group listening={tool!=="polygon" && tool!=="pan"}>{annotations.map((annotation) => !editable(annotation)? <AnnotationShape key={annotation.id} annotation={annotation} scale={scale} onSelect={()=>onSelectAnnotation?.(annotation.id)} /> : annotation.type === "obb" && annotation.obb ? <EditableObb key={annotation.id} annotation={annotation} stageObb={toStageObb(annotation.obb)} selected={annotation.id === effectiveSelectedAnnotationId} setNodeRef={(node) => { obbRefs.current[annotation.id] = node; }} onSelect={() => { setSelectedObbId(annotation.id); setSelectedBboxId(undefined); onSelectAnnotation?.(annotation.id); }} onPreview={updated=>setPreviewObb({id:annotation.id,obb:toImageObb(updated)})} onChange={(updated) => {replaceObb(annotation.id, updated);setPreviewObb(undefined);}} /> : annotation.type === "bbox" && annotation.bbox ? <EditableBbox key={annotation.id} annotation={annotation} scale={scale} selected={annotation.id === effectiveSelectedAnnotationId} setNodeRef={(node) => { bboxRefs.current[annotation.id] = node; }} onSelect={() => { setSelectedBboxId(annotation.id); setSelectedObbId(undefined); onSelectAnnotation?.(annotation.id); }} onChange={(updated) => replaceBbox(annotation.id, updated)} /> : annotation.polygon ? <EditablePolygon key={annotation.id} annotation={annotation} scale={scale} selected={annotation.id===effectiveSelectedAnnotationId} onSelect={()=>onSelectAnnotation?.(annotation.id)} width={image.width} height={image.height} onChange={polygon=>onChange(annotations.map(a=>a.id===annotation.id?{...toDraft(a),polygon}:toDraft(a)))}/> : <AnnotationShape key={annotation.id} annotation={annotation} scale={scale} onSelect={() => onSelectAnnotation?.(annotation.id)} />)}</Group>
+              {highlightIds?.length ? annotations.map(a=>a.polygon&&highlightIds.includes(a.id)&&
+                <Line key={"highlight-"+a.id} points={a.polygon.flatMap(([x,y])=>[x*scale.x,y*scale.y])}
+                  closed fill="#ffda6844" stroke="#ffda68" strokeWidth={3} listening={false}/>) : null}
               {dragStart && dragEnd && tool !== "obb" && <Rect {...displayBox(normalizeBBox(dragStart, dragEnd))} stroke="#f97316" dash={[6, 4]} />}
               {draftObb && <Rect x={draftObb.x + draftObb.width / 2} y={draftObb.y + draftObb.height / 2} width={draftObb.width} height={draftObb.height} offsetX={draftObb.width / 2} offsetY={draftObb.height / 2} rotation={angle} stroke="#f97316" dash={[6, 4]} />}
               {polygonPoints.length > 0 && <Line points={polygonPoints.flat()} stroke="#f97316" strokeWidth={2} closed={false} dash={[6, 4]} />}

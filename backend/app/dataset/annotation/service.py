@@ -11,7 +11,7 @@ from app.core.ids import new_id
 from app.core.models import Annotation, ClassLabel, AnnotationRevision, ImageItem
 from app.core.schemas import AnnotationInput, AnnotationResponse, BBox, LabelState, OBB
 from app.core.task_types import annotation_type_for
-from app.dataset.annotation.geometry import validate_bbox, validate_obb, validate_polygon
+from app.dataset.annotation.geometry import enclosing_obb, validate_bbox, validate_obb, validate_polygon
 from app.dataset.annotation.roi import MATERIAL_MIN_LONG_SIDE, claw_capsule
 from app.dataset.images import get_image
 from app.dataset.service import get_dataset
@@ -167,14 +167,13 @@ def replace_annotations(session, image_id, items, *, expected_version=None, revi
                     ann.attributes.pop("original_type",None)
             dimensions = item.obb.model_dump() if item.obb else None
             if not dimensions and item.polygon:
-                from app.dataset.annotation.geometry import enclosing_obb
                 dimensions=enclosing_obb([list(p) for p in item.polygon])
             if dimensions:
                 long_side=max(dimensions["width"],dimensions["height"])
                 short_side=min(dimensions["width"],dimensions["height"])
                 angle_valid=long_side/max(short_side,1e-9)>=1.25
                 ann.attributes.update(angle_valid=angle_valid,canonical_angle=dimensions["angle"] if angle_valid else 0)
-                if item.kind=="material" and long_side < MATERIAL_MIN_LONG_SIDE:
+                if item.kind=="material" and long_side < MATERIAL_MIN_LONG_SIDE and not (dataset.task_type=="segment" and item.type=="polygon"):
                     ann.ignore=True
                     ann.attributes["ignore_reason"]="visible_long_side_below_29px"
             if item.kind=="material" and item.visible_fraction is not None and item.visible_fraction<.3:
@@ -189,11 +188,41 @@ def replace_annotations(session, image_id, items, *, expected_version=None, revi
         if item.type == "polygon" and dataset.task_type == "segment" and item.polygon:
             # Regenerate the paired box for changed contours. Do not rewrite old reference geometry.
             if previous is None or previous.get("polygon") != incoming.get("polygon"):
-                from app.dataset.annotation.geometry import enclosing_obb
                 ann.obb = enclosing_obb(item.polygon)
             else:
                 ann.obb = previous.get("obb")
         created.append(ann)
+    if dataset.task_type == "segment":
+        # The minimum size applies to a particle, not to each exposed fragment.
+        previous_particles = {}
+        for ann in old:
+            if ann.type == "polygon" and ann.kind == "material" and not ann.ignore:
+                previous_particles.setdefault(ann.instance_id, set()).add(ann.id)
+        particles = {}
+        for ann in created:
+            if ann.type == "polygon" and ann.kind == "material" and not ann.ignore:
+                particles.setdefault(ann.instance_id, []).append(ann)
+        for instance_id, parts in particles.items():
+            if previous_particles.get(instance_id) == {a.id for a in parts} and all(
+                previous_shapes[a.id]["polygon"] == a.polygon for a in parts
+            ):
+                continue
+            box = parts[0].obb if len(parts) == 1 else None
+            if not box:
+                box = enclosing_obb([point for part in parts for point in part.polygon])
+            if max(box["width"], box["height"]) < MATERIAL_MIN_LONG_SIDE:
+                for part in parts:
+                    part.ignore = True
+                    part.attributes = {**part.attributes, "ignore_reason": "visible_long_side_below_29px"}
+        # The client submits hidden guides unchanged. Only the linked contour
+        # supplies their category; the read-only checks above protect geometry.
+        contours = {a.instance_id: a for a in created if a.type == "polygon"}
+        for ann in created:
+            if ann.type != "obb" or ann.attributes.get("sam3_guide") is not True:
+                continue
+            contour = contours.get(ann.instance_id)
+            if contour is not None:
+                ann.class_id, ann.kind = contour.class_id, contour.kind
     semantics = {}
     for ann in created:
         value=(ann.class_id,ann.kind)
@@ -217,8 +246,8 @@ def replace_annotations(session, image_id, items, *, expected_version=None, revi
     for legacy_key in ("legacy_material_reviewed", "legacy_review_confirmation", "roi_review_basis", "roi_protocol"):
         merged.pop(legacy_key, None)
     state = _resolve_label_state(image.review or {}, review, image.status)
-    old_foreign = sorted([(a.id,a.obb.model_dump() if a.obb else None,a.polygon,a.class_id,a.ignore) for a in old if a.kind == "foreign"], key=lambda a:a[0])
-    new_foreign = sorted([(a.id,a.obb,a.polygon,a.class_id,a.ignore) for a in created if a.kind == "foreign"], key=lambda a:a[0])
+    old_foreign = sorted([(a.id,a.instance_id,a.obb.model_dump() if a.obb else None,a.polygon,a.class_id,a.ignore,a.occluded) for a in old if a.kind == "foreign"], key=lambda a:a[0])
+    new_foreign = sorted([(a.id,a.instance_id,a.obb,a.polygon,a.class_id,a.ignore,a.occluded) for a in created if a.kind == "foreign"], key=lambda a:a[0])
     import json
     if json.dumps(old_foreign,sort_keys=True) != json.dumps(new_foreign,sort_keys=True):
         if state != "unreadable" and (review is None or (not review.get("foreign_reviewed") and "label_state" not in review)):
@@ -227,8 +256,9 @@ def replace_annotations(session, image_id, items, *, expected_version=None, revi
             state = "pending_capsule"
         merged["segmentation_reviewed"] = False
     old_material = [a.model_dump(mode="json",exclude={"created_at","updated_at"}) for a in old if a.kind != "foreign"]
-    new_material = [{"id":a.id,"class_id":a.class_id,"type":a.type,"obb":a.obb,"polygon":a.polygon,"ignore":a.ignore,"visible_fraction":a.visible_fraction} for a in created if a.kind != "foreign"]
-    old_material = [{k:a[k] for k in ["id","class_id","type","obb","polygon","ignore","visible_fraction"]} for a in old_material]
+    material_keys = ("id","instance_id","class_id","type","obb","polygon","ignore","occluded","visible_fraction")
+    new_material = [{k:getattr(a,k) for k in material_keys} for a in created if a.kind != "foreign"]
+    old_material = [{k:a[k] for k in material_keys} for a in old_material]
     if json.dumps(sorted(old_material,key=lambda a:a["id"]),sort_keys=True) != json.dumps(sorted(new_material,key=lambda a:a["id"]),sort_keys=True):
         if state == "capsule_ready" and (review is None or ("label_state" not in review and not review.get("roi_reviewed"))):
             state = "pending_capsule"
@@ -280,21 +310,27 @@ def image_rois(session, image_id, *, protocol=None, image=None):
     )
     if (image.review or {}).get("blind_mode") is True:
         query = query.where(Annotation.source != "auto")
-    for annotation, class_name in session.execute(query).all():
-        if annotation.obb:
+    groups = {}
+    for annotation, class_name in session.execute(query):
+        groups.setdefault(annotation.instance_id or annotation.id, []).append((annotation, class_name))
+    for instance_id, group in groups.items():
+        annotation, class_name = group[0]
+        # Explicit OBB references still take priority over fitted segment boxes.
+        parts = [a for a, _ in group if a.type == "polygon" and a.polygon
+                 and a.attributes.get("original_type") != "obb" and not a.attributes.get("clipped_quadrilateral")
+                 and a.attributes.get("segmentation_ground_truth") is not False]
+        if annotation.type != "obb" and len(parts) > 1:
+            b = enclosing_obb([point for a in parts for point in a.polygon])
+        elif annotation.obb:
             b = annotation.obb
         elif annotation.polygon:
-            from app.dataset.annotation.geometry import enclosing_obb
             b = enclosing_obb(annotation.polygon)
         else:
             continue
         rois.append({
             "id": "roi_" + annotation.id,
-            "instance_id": annotation.instance_id,
+            "instance_id": instance_id,
             "protocol": protocol,
             **claw_capsule(b, class_name, image.width, image.height),
         })
-    unique = {}
-    for roi in rois:
-        unique.setdefault(roi["instance_id"], roi)
-    return list(unique.values())
+    return rois

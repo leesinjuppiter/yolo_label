@@ -56,7 +56,7 @@ class DatasetQualityService:
                     score = self._bbox_iou(left, right)
                     if left.class_id == right.class_id and score >= 0.85:
                         issues.append(QualityIssue(level="warning", type="similar_bbox", image_id=image_id, annotation_ids=[left.id, right.id], class_id=left.class_id, iou=round(score, 6), message="Two bbox annotations are highly overlapping."))
-        counts = Counter(item.class_id for item in annotations)
+        counts = Counter(cls for cls, _, _ in {(a.class_id, a.image_id, a.instance_id or a.id) for a in annotations})
         nonzero = [counts[item.id] for item in classes if counts[item.id]]
         if len(nonzero) >= 2:
             maximum = max(nonzero)

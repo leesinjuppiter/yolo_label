@@ -1,8 +1,41 @@
 import {describe,expect,it} from 'vitest';
 import {obbCorners} from './geometry';
-import {clawCapsule,enclosingOBB,foreignRegions,pointInCapsule} from './regions';
+import {clawCapsule,enclosingOBB,foreignRegions,linkedContourBoxes,pointInCapsule} from './regions';
 
 describe('supervision region geometry',()=>{
+ it('fits one rotated box and one capsule across all visible parts without changing their contour geometry',()=>{
+  const angle=32,rad=angle*Math.PI/180;
+  const parts=[-170,0,170].map((distance,i)=>{
+   const obb={cx:400+Math.cos(rad)*distance,cy:300+Math.sin(rad)*distance,width:60,height:20,angle};
+   return {id:`a${i}`,instance_id:'rod',kind:'foreign',type:'polygon',class_id:'r',polygon:obbCorners(obb),obb};
+  });
+  const original=JSON.stringify(parts);
+  const regions=foreignRegions(parts,'claw_capsule_v2',{r:'rockbolt'});
+  expect(regions).toHaveLength(1);
+  const {obb,capsule}=regions[0];
+  expect(obb.cx).toBeCloseTo(400);expect(obb.cy).toBeCloseTo(300);
+  expect(Math.max(obb.width,obb.height)).toBeCloseTo(400);
+  expect(Math.min(obb.width,obb.height)).toBeCloseTo(20);
+  expect(capsule.tier).toBe(1);
+  for(const p of parts)for(const [x,y] of p.polygon)expect(pointInCapsule(x,y,capsule)).toBe(true);
+  expect(JSON.stringify(parts)).toBe(original);
+  const detached=parts.map(a=>({...a,instance_id:a.id}));
+  expect(linkedContourBoxes(detached).size).toBe(0);
+  expect(foreignRegions(detached)).toHaveLength(3);
+  expect(foreignRegions(parts.map(a=>({...a,instance_id:''})))).toHaveLength(3);
+ });
+ it('uses true polygon vertices, excludes ignored and historical pieces, and preserves standalone OBB priority',()=>{
+  const part={type:'polygon',kind:'foreign',instance_id:'p',id:'a',polygon:[[0,0],[4,0],[4,2],[0,2]] as [number,number][]};
+  const other={...part,id:'b',polygon:part.polygon.map(([x,y]):[number,number]=>[x+10,y])};
+  const extra={...part,id:'c',polygon:part.polygon.map(([x,y]):[number,number]=>[x+90,y])};
+  const parts=[part,other,{...extra,ignore:true},{...extra,id:'legacy',attributes:{original_type:'obb'}}];
+  expect(linkedContourBoxes(parts).get('p')?.cx).toBeCloseTo(7);
+  const ref={cx:70,cy:50,width:10,height:6,angle:8};
+  expect(foreignRegions([...parts,{type:'obb',kind:'foreign',instance_id:'p',obb:ref}])[0].obb).toEqual(ref);
+  const coal=parts.map(a=>({...a,kind:'material'}));
+  expect(linkedContourBoxes(coal).get('p')?.cx).toBeCloseTo(7);
+  expect(foreignRegions(coal)).toHaveLength(0);
+ });
  it('uses the minimum rectangle of rotated and concave contours rather than an axis-aligned box',()=>{
   const rectangle={cx:210,cy:150,width:120,height:30,angle:35};
   const points=obbCorners(rectangle);points.push([210,150]);

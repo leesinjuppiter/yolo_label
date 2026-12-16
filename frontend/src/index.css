@@ -526,6 +526,33 @@ a {
   color: var(--ind-text2);
   min-height: 36px;
   margin-bottom: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 7.5em;
+  overflow-y: auto;
+}
+
+.dataset-card .actions {
+  margin-top: auto;
+}
+
+.dataset-card .actions .primary {
+  flex: 1;
+}
+
+.description-editor {
+  overflow-wrap: anywhere;
+}
+
+.description-editor textarea {
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.description-editor small {
+  margin-right: auto;
+  color: var(--ind-text3);
+  font-variant-numeric: tabular-nums;
 }
 
 .card-metrics {
@@ -1186,9 +1213,90 @@ a {
 
 .shape-list {
   flex: 1 1 0;
-  min-height: 200px;
+  min-height: 0;
   overflow-y: auto;
   margin-top: 8px;
+}
+
+.properties section.shapes-section.linking {
+  min-height: 345px;
+}
+
+.shapes-section h3 button,
+.linked-heading button {
+  padding: 3px 9px;
+  font-size: 14px;
+  color: var(--ind-primary);
+  border-color: var(--ind-primary-border);
+}
+
+.link-controls {
+  margin-top: 8px;
+  display: grid;
+  gap: 6px;
+  color: var(--ind-text2);
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.properties .link-choice {
+  flex-direction: row;
+  align-items: center;
+  margin: 0 0 5px;
+  padding: 6px 8px;
+  gap: 9px;
+  cursor: pointer;
+  border: 1px solid var(--ind-border-light);
+  border-radius: 7px;
+  background: var(--ind-subtle);
+  overflow-wrap: anywhere;
+}
+
+.properties .link-choice input {
+  flex: 0 0 16px;
+  margin: 0;
+}
+
+.link-choice:has(input:disabled) {
+  opacity: .65;
+  cursor: default;
+}
+
+.properties .link-choice.picked,
+.linked-instance {
+  background: var(--ind-primary-light);
+  border: 1px solid var(--ind-primary-border);
+}
+
+.linked-instance {
+  border-radius: 8px;
+  margin-bottom: 6px;
+  padding: 0 5px;
+}
+
+.linked-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 0;
+}
+
+.linked-heading button:first-child {
+  flex: 1;
+  min-width: 0;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  text-align: left;
+  padding: 2px;
+  background: transparent;
+  border: 0;
+}
+
+.linked-heading small,
+.link-choice small {
+  display: block;
+  color: var(--ind-text2);
+  font-size: 13px;
 }
 
 .shape-row {

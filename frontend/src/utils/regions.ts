@@ -1,7 +1,7 @@
 import type {OBB,Protocol} from '../types';
 
 type Point=[number,number];
-type RegionAnnotation={id?:string;instance_id?:string;class_id?:string;kind?:string;ignore?:boolean;obb?:OBB|null;polygon?:Point[]|null};
+type RegionAnnotation={id?:string;instance_id?:string;class_id?:string;kind?:string;type?:string;ignore?:boolean;obb?:OBB|null;polygon?:Point[]|null;attributes?:Record<string,unknown>};
 
 export const MM_PER_PX=0.949;
 export const SAFE_MM=50;
@@ -145,21 +145,45 @@ export function enclosingOBB(points:Point[]):OBB|undefined{
  return best;
 }
 
-/** Display filters never change supervision. Prefer the original OBB of a linked instance. */
+export const instanceKey=(a:RegionAnnotation)=>a.instance_id||a.id||'';
+
+/** Fit a shared box to the vertices, without joining disjoint polygons into one ring. */
+export function linkedContourBoxes(annotations:RegionAnnotation[]):Map<string,OBB>{
+ const groups=new Map<string,Point[][]>();
+ for(const a of annotations){
+  const key=instanceKey(a);
+  if(!key||a.ignore||a.kind==='ignore'||!a.polygon?.length||(a.type&&a.type!=='polygon'))continue;
+  if(a.attributes?.clipped_quadrilateral||a.attributes?.original_type==='obb'||a.attributes?.segmentation_ground_truth===false)continue;
+  const parts=groups.get(key);
+  if(parts)parts.push(a.polygon);
+  else groups.set(key,[a.polygon]);
+ }
+ const boxes=new Map<string,OBB>();
+ for(const [key,parts] of groups){
+  if(parts.length<2)continue;
+  const obb=enclosingOBB(parts.flat());
+  if(obb)boxes.set(key,obb);
+ }
+ return boxes;
+}
+
+/** Display filters never change supervision. A standalone reference box takes precedence over fitted boxes. */
 export function foreignRegions(
  annotations:RegionAnnotation[],
  _protocol?:Protocol,
  classNames?:Record<string,string>,
  imageSize?:{width:number;height:number},
+ linkedBoxes=linkedContourBoxes(annotations),
 ):ForeignRegion[]{
  const unique=new Map<string,ForeignRegion>();
  const imageW=imageSize?.width??1580;
  const imageH=imageSize?.height??1080;
- for(const annotation of [...annotations].sort((a,b)=>Number(!!b.obb)-Number(!!a.obb))){
+ const priority=(a:RegionAnnotation)=>!a.obb?0:a.type==='obb'||!a.polygon?2:1;
+ for(const annotation of [...annotations].sort((a,b)=>priority(b)-priority(a))){
   if(annotation.kind!=='foreign'||annotation.ignore)continue;
-  const id=annotation.instance_id??annotation.id??'';
+  const id=instanceKey(annotation);
   if(unique.has(id))continue;
-  const obb=annotation.obb??(annotation.polygon?enclosingOBB(annotation.polygon):undefined);
+  const obb=priority(annotation)===2?annotation.obb:linkedBoxes.get(id)??annotation.obb??(annotation.polygon?enclosingOBB(annotation.polygon):undefined);
   if(!obb)continue;
   const className=(annotation.class_id?classNames?.[annotation.class_id]:'')??'';
   unique.set(id,{
