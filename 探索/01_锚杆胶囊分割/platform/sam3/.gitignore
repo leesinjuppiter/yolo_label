@@ -1,0 +1,7 @@
+.runtime/
+work/
+__pycache__/
+*.log
+*.pid
+*.signal
+qa/tmp*/

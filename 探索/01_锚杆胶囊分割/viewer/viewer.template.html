@@ -1,0 +1,433 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; img-src data:; style-src 'unsafe-inline'">
+<title>锚杆邻域 · 旋转框与分割回放</title>
+<style>
+:root{color-scheme:light;--ink:#152d3b;--sub:#526675;--blue:#145c9a;--good:#096954;--red:#9a343e;--line:#d8e1e6;--stage:#e8eef2;--bg:#f0f4f6}
+*{box-sizing:border-box}
+body{margin:0;color:var(--ink);background:var(--bg);font:14px/1.5 "Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1600px;padding:20px 2.4vw 30px;margin:auto}
+h1,h2,p{margin:0}h1{font-size:24px;font-weight:680;letter-spacing:.02em}h2{font-size:17px;font-weight:650}
+button,select,input{font:inherit;color:inherit;cursor:pointer}button,select{background:white;border:1px solid #cddae2;border-radius:7px;padding:6px 10px;min-height:34px}
+button:hover,select:hover{border-color:#61859c;background:#f0f7fc}button:focus-visible,select:focus-visible{outline:3px solid #72b0e8;outline-offset:2px}button[aria-pressed=true]{background:#0f5067;color:white;border-color:#0f5067}
+small,.small{font-size:13px;color:var(--sub)}.minor{color:var(--sub)}
+.row,.between{display:flex;align-items:center;gap:8px;flex-wrap:wrap}.between{justify-content:space-between}.stay{flex-wrap:nowrap}
+.panel{background:#fff;border:1px solid var(--line);border-radius:12px}
+#sensitivity{background:#fff5df;color:#67410f;font-size:13px;line-height:1.55;padding:7px 12px;margin-bottom:7px;border-left:3px solid #cc821c;border-radius:5px}
+.status{border-radius:20px;font-size:13px;padding:4px 10px;background:#ffedd0;color:#895206;border:1px solid #f4d7a2}
+#totals{display:grid;grid-template-columns:1.25fr 1fr 1fr 1.15fr;border-radius:10px;margin:12px 0 9px;overflow:hidden;border:1px solid var(--line)}
+.metric{padding:10px 16px;background:white;min-width:0}.metric+.metric{border-left:1px solid var(--line)}
+.metric:first-child{background:#123f4e;color:#fff}.metric:first-child small{color:#c4e8ed}
+.metric strong{font-size:24px;line-height:1.35;font-weight:650}.metric .unit{font-size:14px;margin-left:5px}
+.metric small{display:block}.delta{display:inline-block;font-size:14px;padding:1px 7px;border-radius:5px;vertical-align:4px;white-space:nowrap;margin-left:6px}.rise{background:#d9f5ea;color:#066045}.drop{background:#fce0df;color:var(--red)}.same{background:#e9eef2;color:#556b79}
+#samples{display:grid;gap:5px;grid-template-columns:repeat(8, minmax(0,1fr));margin:11px 0}
+.sample{text-align:left;max-width:100%;padding:6px 10px;line-height:1.45}.sample strong{font-size:15px;font-weight:650}.sample span{font-size:12px;color:var(--sub);display:block}.sample[aria-pressed=true] span{color:#d6edf3}
+#toolbar{padding:11px 14px;display:flex;flex-direction:column;gap:8px}
+#switches{gap:6px 16px}.toggle{display:inline-flex;align-items:center;gap:5px;cursor:pointer;white-space:nowrap;font-size:13px}.toggle input{accent-color:#146780;margin:0;width:15px;height:15px}
+#pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:10px 0}
+.view{min-width:0;overflow:hidden}
+.side-title{padding:10px 13px}.side-title select{max-width:100%;font-weight:600}
+.stage{position:relative;background:#182028;aspect-ratio:1.88;overflow:hidden}
+.stage svg{height:100%;width:100%;display:block;touch-action:none;cursor:grab}
+.stage svg.dragging{cursor:grabbing}
+.stage [data-grain],.stage [data-pin]{cursor:pointer}
+.stage [data-grain]:hover{stroke:#fff;stroke-width:2.6}
+.stage path.is-hover{stroke:#fff;stroke-width:2.7;fill:#f39eff63}
+.stage .hoverInfo{pointer-events:none;position:absolute;top:8px;left:8px;background:#0e2434ec;padding:4px 9px;border-radius:5px;color:white;font-size:13px;max-width:calc(100% - 16px)}
+.change{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;font-size:13px;color:var(--sub)}
+.change button{font:13px Consolas,monospace;background:#eaf5f2;color:#126f59;border-color:#acdace;min-height:22px}
+.change button[aria-pressed=true]{background:#115f57;color:#fff;border-color:#115f57}
+.change .undo{color:var(--ink);background:#f3f6fb;border-color:#b8cdda;padding:2px 6px;font:13px "Microsoft YaHei",sans-serif}
+.change button[disabled]{opacity:.5;cursor:default}
+button.sample .label{display:inline-block;margin-left:5px;white-space:nowrap}
+@media(max-width:460px){button.sample{padding:6px 3px;text-align:center}button.sample .label{margin-left:3px;font-size:11px}button.sample strong{font-size:12px}button.sample span{font-size:11px}}
+.tag{font-size:12px;display:inline-flex;align-items:center;font-weight:550;padding:3px 8px;white-space:nowrap;border-radius:5px}
+.ok{color:#08684e;background:#daf5e8}.bad{color:#a2323f;background:#ffeaeb}.wait{color:#854f0b;background:#fff0d6}.stop{color:#405566;background:#e9eff3}
+.stats{padding:9px 13px 10px}
+.counter{display:inline-block;font-size:20px;padding-left:4px;font-weight:650}
+.strip{display:grid;grid-template-columns:repeat(50, minmax(0,1fr));margin:6px 0 4px}
+.strip button{padding:0;min-width:0;border:none;position:relative;background:none;border-radius:0;min-height:24px}
+.strip button:after{content:"";position:absolute;inset:3px .6px;border-radius:2px;background:var(--chip)}
+.strip button:hover:after,.strip button[aria-pressed=true]:after{outline:2px solid #0e2839;outline-offset:0}
+.strip button.current:before{position:absolute;top:-5px;left:50%;transform:translateX(-50%);content:"";border:4px solid transparent;border-top:6px solid #0c4760;z-index:1}
+.strip button:nth-child(10n){margin-right:2px}.strip .recovered:after{background:#0c886b}
+.free{--chip:#0e9978}.second{--chip:#e8ac51}.blocked{--chip:#becbd5}.unsupported{--chip:#536777}
+.freeKey,.secondKey,.blockKey,.supportKey{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px}.freeKey{background:#0e9978}.secondKey{background:#e8ac51}.blockKey{background:#becbd5}.supportKey{background:#536777}
+.axes{display:flex;justify-content:space-between;color:#6b7c89;font:12px Consolas,monospace}
+.line{border-top:1px solid var(--line);margin-top:8px;padding-top:7px}.report{display:grid;gap:6px}.compact{font-size:13px}
+.chip{display:inline-block;font-size:12px;padding:1px 5px;min-height:22px;margin:1px 2px;border:1px solid #c5d4de;vertical-align:middle;border-radius:5px}
+.report .row{gap:5px}.side-title .row{gap:5px}
+#inspect{padding:10px 14px;margin:10px 0}.keyline{font-size:13px;color:#43596b;gap:5px 13px}
+#gain{font-weight:600}.caption{display:flex;gap:9px;align-items:baseline;flex-wrap:wrap}
+.symbol{display:inline-block;margin-right:4px;width:12px;height:10px;border:2px solid var(--c);border-radius:2px}
+#slider{max-width:260px;width:20vw;accent-color:#0d6c7b}.legend{padding:0 3px}
+#ledger{padding:13px 15px;margin-top:11px}
+.sheet{width:100%;overflow:auto;margin-top:10px}table{width:100%;border-collapse:collapse;white-space:nowrap}th,td{padding:7px 10px;text-align:center;border-bottom:1px solid #e3eaee}th{font-size:13px;color:var(--sub);font-weight:550;background:#f1f5f8}tr.here td{background:#e9f6f6}tbody tr:hover{background:#f7fafc}
+details{margin-top:10px;padding:10px 14px;font-size:13px}summary{cursor:pointer;font-size:14px;font-weight:600}details p{max-width:95em;margin:7px 0}
+#instance{overflow-wrap:anywhere;padding-top:4px}#preview{font-weight:600}
+@media(max-width:1100px){.metric{padding:10px 11px}.metric strong{font-size:22px}.sample{padding:6px}#samples{grid-template-columns:repeat(4,minmax(0,1fr))}.stage{aspect-ratio:1.5}.side-title select{font-size:13px}}
+@media(max-width:790px){main{padding:11px}h1{font-size:21px}#totals{grid-template-columns:1fr 1fr}.metric:nth-child(n+3){border-top:1px solid var(--line)}.metric:nth-child(3){border-left:0}#pair{grid-template-columns:1fr}.stage{aspect-ratio:1.65}.metric strong{font-size:20px}.metric small{font-size:12px}#slider{width:38vw}.side-title{padding:8px}.small{font-size:12px}#samples{gap:5px}.sample span{white-space:normal}.stats{padding:8px}.delta{margin-left:3px;vertical-align:2px}.sheet{font-size:13px}}
+@media(max-width:460px){#samples{grid-template-columns:repeat(4,minmax(0,1fr))}.sample strong{font-size:14px}.sample{padding:5px}.metric{padding:9px}.metric .unit{font-size:12px}.metric .delta{display:none}.side-title select{max-width:100%}#toolbar{padding:10px}.stage{aspect-ratio:1.45}button,select{padding:5px 7px}.status{padding:4px 7px}}
+@media(min-width:1020px){main[data-mask=exact] #totals{grid-template-columns:1.12fr .96fr .9fr 1fr 1fr}}
+@media(max-width:1019px){main[data-mask=exact] #totals{grid-template-columns:repeat(2,minmax(0,1fr))} main[data-mask=exact] .metric:last-child{grid-column:span 2}}
+main[data-mask=exact] .metric{padding:10px 11px}
+main[data-mask=exact] .metric strong{font-size:21px}
+main[data-mask=exact] .metric .delta{font-size:13px}
+main[data-mask=exact] .metric:first-child .delta{color:#0d4654;background:#d4edf1}
+main[data-mask=exact] .metric:nth-child(3) .delta{background:#f1e7d9;color:#714508}
+</style>
+<main data-mask="draft">
+<header class="between">
+ <div class="caption"><h1>锚杆抓取邻域</h1><span class="minor">旋转框与分割轮廓的配对回放</span></div>
+ <div class="row"><span id="n" class="small"></span><span class="status">SAM3 可编辑多边形草稿 · 待人工复核</span></div>
+</header>
+<div id="totals" aria-live="polite"></div>
+<div id="sensitivity"><strong>一级增量对轮廓简化敏感。</strong> __SENSITIVITY__</div>
+<div class="between"><span id="scope" class="small"></span><button id="defaultPair" class="chip">恢复 A 与 D 对照</button></div>
+<nav id="samples" aria-label="逐帧查看"></nav>
+<div id="toolbar" class="panel">
+ <div class="between"><div class="row"><h2 id="caseHeading"></h2><span class="minor compact" id="caseMeta"></span></div>
+ <div class="row"><button id="roi">胶囊视图</button><button id="all">全图</button><button id="minus" aria-label="缩小">−</button><button id="plus" aria-label="放大">＋</button><button id="raw" aria-pressed="false">只看原图</button></div></div>
+ <div id="switches" class="row"></div>
+ <div id="caseChanges" class="change"></div>
+</div>
+<div id="pair"></div>
+<div class="between legend"><div class="row keyline">
+ <span><i class="freeKey"></i>一级可选</span><span><i class="secondKey"></i>仅二级可选</span><span><i class="blockKey"></i>两级均阻挡</span><span><i class="supportKey"></i>杆身条件不符</span><span>▼ 算法选中</span>
+</div><span class="small">候选按搜索顺序 0–49 编号，同一根杆的候选相互关联。</span></div>
+<div id="inspect" class="panel">
+ <div class="between"><div class="row"><label id="preview" for="slider">对照算法落点</label>
+ <input id="slider" type="range" min="0" max="49" value="0" aria-label="预览同一候选"><button id="restore">回到算法落点</button></div>
+ <span class="small">点选色条预览同一位置，滚轮同步缩放，拖动画面平移。</span></div>
+ <div class="line row keyline" id="layersKey"></div><div id="instance" class="small"></div>
+</div>
+<section class="panel" id="ledger">
+ <div class="between"><h2>逐目标复判</h2><span id="gain"></span></div>
+ <div class="sheet"><table><thead><tr><th>样本</th><th>煤粒数</th><th>一级可选</th><th>新增 / 失去</th><th>放行与候选</th><th>原标注复判</th><th>分割代理复判</th></tr></thead><tbody id="body"></tbody></table></div>
+</section>
+<details class="panel"><summary>对照口径、复判与结果边界</summary>
+ <p>每张图使用同一胶囊、开度和 50 个原候选。原标注方案 Gold 用原始旋转框回放。A、B、C、D 均使用可编辑多边形草稿栅格化后的掩膜，旋转框由掩膜像素拟合。A 两者用框，B 仅杆用掩膜，C 仅煤粒用掩膜，D 两者均用掩膜。Gold 未加杆身支持筛选，单独作为历史参考。顶部黄色提示固定展示 A 与 D 的两种轮廓处理，其他图表随方案切换。</p>
+ <p id="rules"></p>
+ <p>两套复判均使用相同最终候选。原标注复判依据历史标签，分割代理复判沿用辅助掩膜。前者含旋转框外包误差，后者与规划输入共享来源。二者均不能替代独立人工复核、点云净空检查或实际抓取。候选增多不代表实际成功率提高。</p>
+ <p>合格表示对准且无名义指带重叠。大块重叠、其他重叠、未对准、未知与拒抓分开统计。判为未知的位置不能作为已确认合格。数量均按原始帧对应的单根锚杆或该杆候选计，不将 50 个位置当作 50 次独立作业。</p>
+ <p id="origin"></p>
+</details>
+</main>
+<script type="application/json" id="data">__CASES__</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id),rows=JSON.parse($("data").textContent);
+const esc=x=>String(x??"").replace(/[&<>"']/g,ch=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[ch]));
+const counts=items=>items.reduce((t,x)=>t+x,0);
+const sum=f=>counts(rows.map(f));
+const names={A:"杆框 · 煤框",B:"杆掩膜 · 煤框",C:"杆框 · 煤掩膜",D:"杆掩膜 · 煤掩膜",Gold:"原标注 OBB"};
+const title=k=>k+"　"+names[k];
+const grades={Q:"合格",B:"大块重叠",H:"其他重叠",C:"未对准",U:"未知",R:"拒抓"};
+const style={Q:"ok",B:"bad",H:"bad",C:"wait",U:"wait",R:"stop"};
+const reason={first:"一级放行",fallback:"二级放行",no_support:"无支持位置",blocked:"两级阻挡"};
+const tag=(txt,css="stop")=>'<span class="tag '+css+'">'+esc(txt)+'</span>';
+const status=x=>x?.status??x??"R";
+const grade=x=>tag(grades[status(x)]||status(x),style[status(x)]);
+const delta=(x,signed=1)=>' <span class="delta '+(x*signed>0?"rise":x*signed<0?"drop":"same")+'">净'+(x>0?"+":"")+x+'</span>';
+const textDelta=n=>n>0?"+"+n:String(n);
+const other=ids=>ids.filter((id,i)=>ids.indexOf(id)===i);
+const pair=["A","D"];
+let idx=0,focused=null,picked=null,view=[],raw=false;
+const current=()=>rows[idx],plan=(r,s)=>r.plans[pair[s]];
+const exact=document.querySelector("main").dataset.mask==="exact";
+const phase=exact?"second":"first";
+const layers=[["roi","胶囊",1],["rod","锚杆",1],["coal","煤粒",1],["number","编号",0],["box","规划外框",1],["jaw","指带",1],["inside","腔区",0],["points","候选点",0],["ref","原标注落点",0],["light","提亮",1]];
+$("switches").innerHTML=layers.map(([id,label,show])=>'<label class="toggle"><input type="checkbox" id="opt-'+id+'" '+(show?"checked":"")+'>'+label+'</label>').join("");
+const on=id=>$("opt-"+id).checked;
+function changes(r){
+ const a=plan(r,0),d=plan(r,1);
+ return {plus:d[phase].filter(id=>!a[phase].includes(id)),minus:a[phase].filter(id=>!d[phase].includes(id)),move:a.index!=null&&d.index!=null&&a.index!==d.index,opened:a.index==null&&d.index!=null,stopped:a.index!=null&&d.index==null};
+}
+function metrics(){
+ const n=rows.length,F=pair.map((_,s)=>sum(r=>plan(r,s).first.length));
+ const q=(key,state)=>pair.map((_,s)=>sum(r=>Number(status(plan(r,s)[key])===state)));
+ const rejection=pair.map((_,s)=>sum(r=>Number(!plan(r,s).stage)));
+ const cell=(name,a,detail,sign)=>'<div class="metric"><small>'+name+'</small><strong>'+a.join(" → ")+'</strong>'+delta(a[1]-a[0],sign)+'<small>'+detail+'</small></div>';
+ const gain=sum(r=>changes(r).plus.length),lost=sum(r=>changes(r).minus.length);
+ const improve=sum(r=>Number(plan(r,1).first.length>plan(r,0).first.length));
+ const worse=sum(r=>Number(plan(r,1).first.length<plan(r,0).first.length));
+ $("n").textContent=n+" 根锚杆 · "+sum(r=>r.count)+" 颗煤粒";
+ const second=pair.map((_,s)=>sum(r=>plan(r,s).second.length));
+ const affected=sum(r=>Number(changes(r).plus.length>0));
+ $("totals").innerHTML=(exact?cell("二级可选位置 / "+50*n,second,"新增 "+gain+" · 失去 "+lost+" · 涉及 "+affected+" 根",1):"")
+   +cell("一级可选位置 / "+50*n,F,(exact?"":("新增 "+gain+" · 失去 "+lost+" · "))+improve+" 根增加，"+worse+" 根减少",1)
+   +cell("拒抓 / "+n+" 根",rejection,"转为放行 "+sum(r=>Number(changes(r).opened))+" · 转为拒抓 "+sum(r=>Number(changes(r).stopped)),-1)
+   +cell("原标注合格 / "+n+" 根",q("gold","Q"),"大块重叠 "+q("gold","B").join(" → ")+" · 未知 "+q("gold","U").join(" → "),1)
+   +cell("分割代理合格 / "+n+" 根",q("proxy","Q"),"大块重叠 "+q("proxy","B").join(" → ")+" · 未知 "+q("proxy","U").join(" → "),1);
+ $("scope").textContent=pair.join(" → ")+"　全部样本配对 · 同一候选的二维复核，不能推算真实拣出率。";
+ $("gain").textContent="共同放行 "+sum(r=>Number(plan(r,0).index!=null&&plan(r,1).index!=null))+" 根，其中 "+sum(r=>Number(changes(r).move))+" 根换点";
+}
+function choice(p){
+ return p.index==null?"拒抓":(p.stage===1?"一级":"二级")+" #"+p.index;
+}
+function navigation(){
+ $("samples").innerHTML=rows.map((r,i)=>'<button type="button" class="sample" data-case="'+i+'" aria-pressed="'+(idx===i)+'"><strong>'+esc(r.key)+'</strong><span class="label">'+r.count+'粒</span><span>'+(exact?"二级 ":"一级 ")+pair.map((_,s)=>plan(r,s)[phase].length).join(" → ")+'</span></button>').join("");
+ $("body").innerHTML=rows.map((r,i)=>{
+  const p=pair.map((_,s)=>plan(r,s)),d=changes(r);
+  return '<tr class="'+(idx===i?'here':'')+'"><td><button class="chip" data-jump="'+i+'">'+esc(r.key)+'</button></td><td>'+r.count+'</td><td>'+p.map(a=>a.first.length).join(" → ")+'</td>'+(exact?'<td>'+p.map(a=>a.second.length).join(" → ")+'</td>':'')+'<td>+'+d.plus.length+' / −'+d.minus.length+'</td><td>'+p.map(choice).join(' → ')+'</td><td>'+p.map(a=>grade(a.gold)).join(' → ')+'</td><td>'+p.map(a=>grade(a.proxy)).join(' → ')+'</td></tr>';
+ }).join('');
+}
+
+function shape(pts,stroke,fill="none",extra=""){
+ return '<polygon points="'+pts.map(p=>p.join(",")).join(" ")+'" stroke="'+stroke+'" fill="'+fill+'" stroke-width="1.6" vector-effect="non-scaling-stroke" '+extra+'/>';
+}
+function point(x,y,r,color,extra=''){
+ return '<circle cx="'+x+'" cy="'+y+'" r="'+r+'" fill="'+color+'" stroke="#091b26" stroke-width=".8" vector-effect="non-scaling-stroke" '+extra+'/>';
+}
+function center(r){
+ const b=r.cap.bbox;
+ return [b.x-b.width*.065,b.y-b.height*.095,b.width*1.13,b.height*1.19];
+}
+function reset(full=false){
+ const r=current(),el=$("graph0");
+ const box=full?[0,0,r.width,r.height]:center(r);
+ const [x,y,w,h]=box;
+ const ar=(el?.clientWidth||650)/(el?.clientHeight||340),W=Math.max(w,h*ar),H=W/ar;
+ view=[x+(w-W)/2,y+(h-H)/2,W,H];
+ paint();
+}
+function zoom(ratio,f=.5,g=.5){
+ const [x,y,w,h]=view,W=Math.min(current().width*2,Math.max(80,w*ratio)),H=W*h/w;
+ view=[x+(w-W)*f,y+(h-H)*g,W,H];
+ paint();
+}
+function capsule(c){
+ return '<rect x="'+(-c.width/2)+'" y="'+(-c.height/2)+'" width="'+c.width+'" height="'+c.height+'" rx="'+c.r+'" transform="translate('+c.cx+' '+c.cy+') rotate('+c.angle+')" fill="#77adff09" stroke="#8ecdff" stroke-dasharray="7 4" stroke-width="1.7" vector-effect="non-scaling-stroke" pointer-events="none"/>';
+}
+const asMask=(k,isRod)=>isRod?["B","D"].includes(k):["C","D"].includes(k);
+const pixelRoute=poly=>"M"+poly.map(p=>p.join(",")).join("L")+"Z";
+function chipList(ids,r){
+ if(!ids?.length)return "无";
+ return other(ids).map(id=>{
+  const obj=r.items.find(q=>q.id===id);
+  return obj?'<button data-grain="'+esc(id)+'" class="chip" aria-pressed="'+(picked===id)+'" title="'+esc(id)+'">'+esc(obj.label)+'</button>':"?";
+ }).join("");
+}
+function geometry(side){
+ const r=current(),key=pair[side],p=r.plans[key],id=focused??p.index;
+ const c=id==null?null:r.candidates[id], cp=c?.plans[key];
+ const scale=view[2]/Math.max(1,$("graph"+side).clientWidth);
+ let html="";
+ if(raw)return html;
+ if(on("roi"))html+=capsule(r.cap);
+ const b1=cp?.blocked1||[],b2=cp?.blocked2||[];
+ const block=new Set(p.stage===2&&focused===null?b2:b1);
+ const labels=[];
+ for(const obj of r.items){
+  const isRod=obj.k==="rod";
+  if(isRod?!on("rod"):!on("coal"))continue;
+  const active=picked===obj.id,obstacle=block.has(obj.id)||(exact&&c?.proxy.hit_ids.includes(obj.id)),marked=active||obstacle;
+  const color=active?"#ff79ce":isRod?"#ffe276":obstacle?"#ff735e":"#51ead7";
+  const fill=color+(marked?"52":isRod?"36":"14");
+  const attrs='data-grain="'+esc(obj.id)+'"';
+  const rings=asMask(key,isRod)?obj.rings:[key==="Gold"?obj.original:obj.obb];
+  html+='<path d="'+rings.map(pixelRoute).join("")+'" stroke="'+color+'" stroke-width="'+(active?3:marked?2.1:1.35)+'" fill="'+fill+'" fill-rule="evenodd" vector-effect="non-scaling-stroke" '+attrs+'><title>'+esc(isRod?"锚杆":"煤粒 "+obj.label)+'</title></path>';
+  if((on("number")&&!isRod)||active){
+    const a=obj.obb,u=counts(a.map(t=>t[0]))/a.length,v=counts(a.map(t=>t[1]))/a.length;
+    labels.push('<g transform="translate('+u+' '+v+') scale('+scale+')" '+attrs+'><circle r="9.5" fill="#132b3be8" stroke="'+color+'" stroke-width="1.2"/><text y="3.9" fill="white" font-size="11" text-anchor="middle">'+esc(obj.label)+'</text></g>');
+  }
+ }
+ for(const poly of r.ignores)html+=shape(poly,"#ffb85b","#f89e5233",'stroke-dasharray="6 3" pointer-events="none"');
+ if(on("points"))for(const q of r.candidates){
+  const a=q.plans[key],color=!a.support?"#8397b1":a.free1?"#26f2aa":a.free2?"#ffc764":"#c7d4de";
+  html+=point(q.cx,q.cy,(q.id===p.index?4.2:2.5)*scale,color,'data-pin="'+q.id+'"');
+ }
+ html+='<g pointer-events="none">';
+ if(on("ref")&&r.plans.Gold.index!==null){
+  const ref=r.candidates[r.plans.Gold.index];
+  html+=shape(ref.outer,"#df99ff","none",'stroke-dasharray="7 4"');
+  html+=point(ref.cx,ref.cy,5*scale,"#df99ff");
+ }
+ if(c){
+  const centercol=focused===null?"#f3fff9":"#fff0bf";
+  if(on("inside"))html+=shape(c.cavity,"#caed83","#caed8333");
+  if(on("box"))html+=shape(c.outer,"#edf6ff","none",'stroke-dasharray="5 3"');
+  if(on("jaw"))for(const band of [c.left,c.right])html+=shape(band,"#c0ff85","#a1ff8b65");
+  html+=point(c.cx,c.cy,4.6*scale,centercol);
+  html+='<path d="M '+(c.cx-10*scale)+' '+c.cy+'h '+20*scale+' M '+c.cx+' '+(c.cy-10*scale)+'v '+20*scale+'" stroke="'+centercol+'" stroke-width="1.6" vector-effect="non-scaling-stroke"/>';
+ }
+ return html+'</g>'+labels.join("");
+}
+function paint(){
+ if(!view.length)return;
+ for(let side=0;side<2;side++){
+  const s=$("graph"+side);
+  s.setAttribute("viewBox",view.join(" "));
+  s.querySelector("image").style.filter=on("light")&&!raw?"brightness(1.55)":"none";
+  s.querySelector(".overlay").innerHTML=geometry(side);
+ }
+ const r=current(),n=r.items.find(x=>x.id===picked);
+ if(n){
+  const flags=n.flags.length?" · 复查项 "+n.flags.join(" / "):"";
+  const L=r.sizes?.[n.id];
+  $("instance").textContent=(n.k==="rod"?"锚杆":"煤粒 "+n.label)+" · "+n.id+(L===undefined?"":" · 原长边 "+L.toFixed(1)+" px")+" · SAM3 质量分 "+(n.score==null?"无":n.score.toFixed(3))+flags+"　再次点选可取消定位";
+ }else{
+  const fl=r.items.filter(o=>o.flags.length).length;
+  $("instance").textContent="点选煤粒、杆身或阻挡编号可定位。"+(fl?"本帧 "+fl+" 个实例带复查标记。":"")+"SAM3 质量分不代表实测准确率。";
+ }
+}
+function controls(){
+ const r=current();
+ $("pair").innerHTML=pair.map((key,side)=>{
+  const p=r.plans[key];
+  const mode=(p.stage?choice(p):"拒抓")+" · "+(exact?"二级可选 ":"")+p[phase].length+" / 50";
+  const options=Object.keys(names).map(k=>'<option value="'+k+'" '+(k===key?"selected":"")+'>'+esc(title(k))+'</option>').join("");
+  return '<article class="panel view"><div class="between side-title"><select aria-label="'+(side?"右":"左")+'侧方案" data-side="'+side+'">'+options+'</select>'+tag(mode,p.stage===1?"ok":p.stage===2?"wait":"stop")+'</div><div class="stage"><svg role="img" aria-label="'+esc(title(key))+'，候选叠加" xmlns="http://www.w3.org/2000/svg" id="graph'+side+'"><image width="'+r.width+'" height="'+r.height+'"/><g class="overlay"></g></svg></div><div class="stats" id="stats'+side+'"></div></article>';
+ }).join("");
+ for(let s=0;s<2;s++){
+  const g=$("graph"+s);
+  g.querySelector("image").setAttribute("href",r.img);
+  g.parentNode.insertAdjacentHTML("beforeend",'<div class="hoverInfo" hidden></div>');
+ }
+ $("caseHeading").textContent="锚杆 "+r.key;
+ $("caseMeta").textContent=r.shift+" 采集 · "+r.count+" 颗煤粒 · "+r.tier+" 档 · 内开度 "+r.opening+" mm";
+ $("origin").textContent=r.target+"　"+r.filename+"　SHA-256 "+r.sha;
+}
+function findings(assay,r){
+ if(!assay)return "";
+ const causes={frame:"指带出画",capsule:"超出胶囊",ignore:"触及忽略区"};
+ const reasons=(assay.unknown||[]).map(x=>causes[x]||x);
+ return grade(assay)+(assay.hit_ids?.length?" "+chipList(assay.hit_ids,r):"")+(reasons.length?" "+esc(reasons.join("、")):"");
+}
+function stats(side){
+ const r=current(),key=pair[side],p=r.plans[key],id=focused??p.index,c=id==null?null:r.candidates[id],cp=c?.plans[key];
+ const strip=r.candidates.map(q=>{
+  const t=q.plans[key],clr=!t.support?"unsupported":t.free1?"free":t.free2?"second":"blocked";
+  const why=!t.support?"杆身条件不符":t.free1?"一级可选":t.free2?"仅二级可选":"两级均阻挡";
+  const title="候选 "+q.id+" · "+why;
+  return '<button data-pin="'+q.id+'" class="'+clr+(q.id===p.index?" current":"")+'" aria-label="'+title+'" title="'+title+'" aria-pressed="'+(focused===q.id)+'"></button>';
+ }).join("");
+ const cleared=key==="Gold"?"原策略":cp?(cp.support?"杆身通过":"杆身不符"):"";
+ let box='<div class="between"><span>一级可选 <b class="counter">'+p.first.length+'</b> / 50</span><span class="small">二级可选 '+p.second.length+' / 50</span><span class="small">算法 '+choice(p)+'</span></div>';
+ box+='<div class="strip">'+strip+'</div><div class="axes"><span>0</span><span>9</span><span>19</span><span>29</span><span>39</span><span>49</span></div>';
+ box+='<div class="report line compact">';
+ if(c){
+  const currentText=(focused===null?"算法选点":"候选预览")+" #"+id;
+  box+='<div class="row"><b>'+currentText+'</b><span class="minor">('+c.cx.toFixed(1)+', '+c.cy.toFixed(1)+') px</span>'+tag(cleared,cp.support?"stop":"bad")+tag(cp.free1?"一级可选":cp.free2?"仅二级可选":"不可选",cp.free1?"ok":cp.free2?"wait":"stop")+'</div>';
+  box+='<div class="row"><span class="minor">一级阻挡</span><span>'+chipList(cp.blocked1,r)+'</span><span class="minor">　仅查大块</span><span>'+chipList(cp.blocked2,r)+'</span></div>';
+  box+='<div class="row"><span class="minor">原标注</span>'+findings(c.gold,r)+'　<span class="minor">分割代理</span>'+findings(c.proxy,r)+'</div>';
+ }else{
+  box+='<div>算法拒抓 · '+(reason[p.reason]||"无可选位置")+'</div><span class="minor">没有最终落点。可从上方色条查看被排除的候选。</span>';
+ }
+ $("stats"+side).innerHTML=box+'</div>';
+}
+function refresh(){
+ for(let i=0;i<2;i++)stats(i);
+ const r=current(),d=changes(r),a=plan(r,0),b=plan(r,1);
+ const buttons=(v)=>v.map(n=>'<button class="chip" data-candidate="'+n+'" aria-pressed="'+(focused===n)+'">#'+n+'</button>').join("");
+ const diff=(a.index===b.index?"同一落点":d.opened?"拒抓转放行":d.stopped?"放行转拒抓":"换点")+(d.move?" · "+Math.hypot(r.candidates[a.index].cx-r.candidates[b.index].cx,r.candidates[a.index].cy-r.candidates[b.index].cy).toFixed(1)+" px":"");
+ const step=exact?"二级":"一级";
+ const risk=exact&&b.proxy.hit_ids.length?tag("右侧算法落点的指带与 "+b.proxy.hit_ids.length+" 颗煤粒重叠","bad"):"";
+ $("caseChanges").innerHTML=(d.plus.length?step+"新增 "+buttons(d.plus):"")+(d.minus.length?step+"失去 "+buttons(d.minus):"")+(!d.plus.length&&!d.minus.length?step+"可选集不变":"")+"　"+(a.index==null&&b.index==null?"均拒抓":diff)+risk+(focused!=null?' <button class="chip undo" data-restore>还原落点</button>':"");
+ $("preview").textContent=focused==null?"对照算法落点":"同步预览候选 #"+focused;
+ $("slider").value=focused??plan(current(),1).index??plan(current(),0).index??0;
+ $("restore").disabled=focused==null;
+ paint();
+}
+function render(fit=true){
+ controls();metrics();navigation();
+ if(fit)reset();
+ refresh();
+}
+function switchFrame(i){
+ idx=i;focused=null;picked=null;render();
+}
+function togglePick(x){
+ picked=picked===x?null:x;
+ showRaw(false);refresh();
+}
+function preview(i){
+ focused=i;picked=null;showRaw(false);refresh();
+}
+function showRaw(value){
+ raw=value;
+ $("raw").setAttribute("aria-pressed",String(value));
+ $("raw").textContent=value?"恢复图层":"只看原图";
+}
+$("rules").textContent="按原始煤粒长边取整后 ≥29 px 进入一级。二级仅检查已准入且原始浮点长边 >120 px 的煤粒。两级均以原规划外框及 5 px 间距检查阻挡。A 至 D 的可选位置还要满足杆身支持条件，即候选中心在杆内，且左右名义指带不压杆。";
+$("layersKey").innerHTML=[["#3479aa","蓝色虚线 · 胶囊"],["#cc930d","锚杆"],["#169d87","煤粒"],["#d75a42","阻挡煤粒"],["#61a656","左右指带"],["#9b5eba","原标注落点"]].map(([c,n])=>'<span><i class="symbol" style="--c:'+c+'"></i>'+n+'</span>').join('');
+$("samples").onclick=e=>{const b=e.target.closest("[data-case]");if(b)switchFrame(+b.dataset.case)};
+$("body").onclick=e=>{const b=e.target.closest("[data-jump]");if(b){switchFrame(+b.dataset.jump);$("toolbar").scrollIntoView({block:"start"})}};
+$("caseChanges").onclick=e=>{
+ const b=e.target.closest("button");if(b)preview(b.hasAttribute("data-restore")?null:+b.dataset.candidate);
+};
+$("pair").onchange=e=>{if(e.target.tagName!=="SELECT")return;pair[Number(e.target.dataset.side)]=e.target.value;render(false)};
+$("switches").onchange=()=>{showRaw(false);paint()};
+$("raw").onclick=()=>{showRaw(!raw);paint()};
+$("all").onclick=()=>reset(true);
+$("roi").onclick=()=>reset(false);
+$("minus").onclick=()=>zoom(1.25);
+$("plus").onclick=()=>zoom(.8);
+$("slider").oninput=e=>preview(+e.target.value);
+$("restore").onclick=()=>preview(null);
+$("defaultPair").onclick=()=>{pair[0]="A";pair[1]="D";picked=null;focused=null;showRaw(false);render(false)};
+let dragging=null,suppress=false;
+function hover(id){
+ const r=current(),obj=r.items.find(i=>i.id===id);
+ document.querySelectorAll('.stage path[data-grain]').forEach(p=>p.classList.toggle("is-hover",p.dataset.grain===id));
+ for(const n of document.querySelectorAll('.stage .hoverInfo')){
+  n.hidden=!obj;
+  if(obj)n.textContent=(obj.k==="rod"?"锚杆":"煤粒 "+obj.label+" · "+r.sizes[id].toFixed(1)+" px")+" · SAM3 "+obj.score.toFixed(2)+(obj.flags.length?" · 待复查":"");
+ }
+}
+$("pair").addEventListener("pointerover",ev=>{
+ if(dragging||ev.pointerType==="touch")return;
+ hover(ev.target.closest("[data-grain]")?.dataset.grain||null);
+});
+$("pair").addEventListener("pointerleave",()=>hover(null));
+$("pair").addEventListener('wheel',ev=>{
+ const scene=ev.target.closest("svg");if(!scene)return;
+ ev.preventDefault();
+ const rect=scene.getBoundingClientRect();
+ zoom(ev.deltaY<0?.84:1/.84,(ev.clientX-rect.left)/rect.width,(ev.clientY-rect.top)/rect.height);
+},{passive:false});
+$("pair").onpointerdown=ev=>{
+ const s=ev.target.closest("svg");if(!s||ev.button!==0)return;
+ hover(null);
+ suppress=false;
+ dragging={s,x:ev.clientX,y:ev.clientY,box:view.slice(),scale:s.getScreenCTM().a,target:ev.target.closest("[data-grain],[data-pin]")};
+ s.setPointerCapture(ev.pointerId);s.classList.add('dragging');
+};
+$("pair").onpointermove=ev=>{
+ if(!dragging)return;
+ const {x,y,box,scale}=dragging;
+ const dx=ev.clientX-x,dy=ev.clientY-y;
+ if(!suppress&&Math.hypot(dx,dy)<4)return;
+ suppress=true;
+ view=[box[0]-dx/scale,box[1]-dy/scale,box[2],box[3]];
+ for(const s of $('pair').querySelectorAll("svg"))s.setAttribute('viewBox',view.join(" "));
+};
+function finish(ev){
+ if(!dragging)return;
+ const {s,target}=dragging;dragging=null;
+ s.classList.remove('dragging');
+ if(s.hasPointerCapture(ev.pointerId))s.releasePointerCapture(ev.pointerId);
+ if(ev.type==="pointerup"&&target&&!suppress){
+  if(target.hasAttribute("data-pin"))preview(+target.dataset.pin);
+  else togglePick(target.dataset.grain);
+ }
+}
+$("pair").onpointerup=finish;
+$("pair").onpointercancel=finish;
+$("pair").onclick=ev=>{
+ const b=ev.target.closest("button[data-pin],button[data-grain]");if(!b)return;
+ if(b.hasAttribute("data-pin"))preview(+b.dataset.pin);else togglePick(b.dataset.grain);
+};
+let timer=null;
+window.addEventListener("resize",()=>{clearTimeout(timer);timer=setTimeout(()=>reset(),120)});
+idx=rows.map((r,i)=>({i,weight:changes(r).plus.length+changes(r).minus.length+12*Number(changes(r).move)+8*Number(changes(r).opened)})).sort((a,b)=>b.weight-a.weight)[0].i;
+if(exact){
+ idx=Math.max(rows.findIndex(r=>r.key==="0956"),0);
+ $("layersKey").innerHTML=$("layersKey").innerHTML.replace("阻挡煤粒","规划阻挡或与指带重叠");
+ $("scope").insertAdjacentHTML("afterend",'<span class="small">二级仅用于一级无解的目标，上表按全部 50 个位置复算。</span>');
+}
+render();
+</script>
+</html>

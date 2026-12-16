@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>锚杆与煤粒 · SAM3 点选工作台</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/asset/editor.css">
+<script defer src="/asset/editor.js"></script>
+</head>
+<body>
+<header>
+  <div class="logo" aria-hidden="true"><i data-ico="logo"></i></div>
+  <div class="brand">标注探索</div><span class="sep">/</span><h1>锚杆与煤粒</h1>
+  <span class="badge">独立试用库</span>
+  <div class="flex"></div>
+  <span id="health" title="本地 CPU 模型状态" role="status">正在连接 SAM3</span>
+  <button id="help" title="操作说明和快捷键" aria-label="操作说明"><i data-ico="help"></i></button>
+  <a class="button" id="export" href="/api/export" download title="导出所有已保存版本，每帧包含 OBB、多边形及实例掩膜"><i data-ico="export"></i>导出 8 帧</a>
+  <button class="primary" id="save" title="保存本帧所有轮廓、OBB 和胶囊 (Ctrl+S)"><i data-ico="save"></i>保存两套标注</button>
+</header>
+<main>
+  <aside id="left">
+    <div class="heading"><b>样本</b><span id="count"></span></div>
+    <nav id="rail" aria-label="选择样本"></nav>
+    <div class="navfoot"><button id="prev" title="上一张 (A)" aria-label="上一张"><i data-ico="prev"></i></button><span id="counter"></span><button id="next" title="下一张 (D)" aria-label="下一张"><i data-ico="next"></i></button></div>
+  </aside>
+  <div id="center">
+    <div id="tools" class="row">
+      <button data-tool="sam" title="正负点和框提示 (S)"><i data-ico="point"></i>SAM3 点选</button>
+      <button data-tool="edit" title="选择、加点、移点、删点 (V)"><i data-ico="nodes"></i>修顶点</button>
+      <button data-tool="add" title="沿现有轮廓向外补画 (B)"><i data-ico="brush"></i>补画</button>
+      <button data-tool="erase" title="从轮廓边缘擦除 (E)"><i data-ico="eraser"></i>擦除</button>
+      <button data-tool="draw" title="逐点手绘多边形 (P)"><i data-ico="draw"></i>手绘</button>
+      <button data-tool="pan" title="平移 (按住空格拖动)"><i data-ico="hand"></i>平移</button>
+      <span class="flex"></span>
+      <button id="undo" title="撤销 (Ctrl+Z)" aria-label="撤销"><i data-ico="undo"></i></button>
+      <button id="redo" title="重做 (Ctrl+Shift+Z)" aria-label="重做"><i data-ico="redo"></i></button>
+    </div>
+    <div id="settings">
+      <div id="prompts" class="row">
+        <button data-prompt="1"><span class="sign pos">+</span>正点</button>
+        <button data-prompt="0"><span class="sign neg">−</span>负点</button>
+        <button data-prompt="box"><i data-ico="square"></i>框选</button>
+        <span class="guide">左键加点，右键排除，拖框限定区域</span>
+      </div>
+      <div id="edits" class="row" hidden>
+        <span id="hint"></span>
+        <label id="brushSetting" hidden>笔刷半径 <input id="radius" type="range" min="2" max="44" value="9"><output id="size">9 px</output></label>
+      </div>
+      <label class="loupe"><input type="checkbox" id="magnify" checked>局部放大</label>
+    </div>
+    <div id="image">
+      <canvas id="scene" aria-label="标注画布，滚轮缩放，按空格拖动平移" tabindex="0"></canvas>
+      <div class="leftTag" id="filename"></div>
+      <div id="wheelbar">
+        <button id="zoomOut" aria-label="缩小" title="缩小">−</button><span id="zoom">100%</span><button id="zoomIn" aria-label="放大" title="放大">+</button>
+        <span class="divider"></span><button id="fit" title="查看完整图像 (0)">全图</button><button id="roi" title="聚焦锚杆胶囊 (F)">胶囊</button>
+        <button id="focus" title="放大所选实例 (Z)" aria-label="聚焦实例"><i data-ico="focus"></i></button>
+      </div>
+      <div id="toast" role="status" hidden></div>
+      <div id="busy" role="status" hidden></div>
+    </div>
+    <div id="layers" class="row">
+      <label><input type="checkbox" id="mask" checked>轮廓</label>
+      <label><input type="checkbox" id="obb" checked>拟合框</label>
+      <label><input type="checkbox" id="cap" checked>胶囊</label>
+      <label><input type="checkbox" id="old">原框对照</label>
+      <label><input type="checkbox" id="solo">仅选中</label>
+      <label><input type="checkbox" id="bright" checked>提亮</label>
+      <button id="raw" title="按住查看原图 (H)"><i data-ico="eye"></i>原图</button>
+      <span class="flex"></span><span id="coord"></span>
+    </div>
+  </div>
+  <aside id="right">
+    <section id="active">
+      <div class="heading"><b>标注目标</b><span id="version"></span></div>
+      <div class="pair"><button id="rod" title="选中本帧锚杆，重新点选后替换"><span class="dot rod"></span>锚杆</button><button id="coal" title="连续新建煤粒，Enter 后可以点下一颗"><span class="dot coal"></span>新建煤粒</button></div>
+      <div class="heading title"><strong id="instance"></strong><span id="num"></span></div>
+      <div id="tip"></div>
+      <button id="refine" hidden>继续补点</button>
+      <div id="preview" hidden>
+        <div class="heading"><b id="candidateTitle">分割候选</b><span id="timing"></span></div>
+        <div id="choices"></div>
+        <div id="warn" role="status"></div>
+      </div>
+      <div id="actions" class="pair" hidden>
+        <button id="cancel" title="丢弃当前提示 (Esc)">取消</button>
+        <button id="accept" class="primary" title="确认轮廓 (Enter)">确认轮廓 ↵</button>
+      </div>
+    </section>
+    <section id="stats">
+      <div class="heading"><b>旋转框与胶囊</b><span id="dynamic">自动拟合</span></div>
+      <dl id="measure"></dl>
+    </section>
+    <section id="objects">
+      <div class="heading"><b>本帧实例 <span id="total"></span></b><button id="remove" title="删除选中实例 (Delete)" aria-label="删除选中实例"><i data-ico="trash"></i></button></div>
+      <div id="list"></div>
+    </section>
+    <div class="bottom"><span id="progress" role="status">尚未加载</span><button id="reset" title="可用撤销恢复">恢复初始</button></div>
+  </aside>
+</main>
+<dialog id="manual">
+  <div class="heading"><h2>操作与保存</h2><button id="closeHelp">关闭</button></div>
+  <h3>不用先画旋转框</h3>
+  <p>点击“锚杆”重分本图的锚杆，或先点“新建煤粒”。用左键点目标，右键排除相邻区域，可继续加点。拖框也能限定范围。按 Tab 切换候选，按 Enter 确认，Esc 放弃。点右侧已有实例后，新轮廓会替换所选实例。双击实例列表可放大。</p>
+  <h3>精修轮廓</h3>
+  <p>V 进入顶点编辑。悬停边界，只显示附近顶点。拖顶点移动，点线段增加顶点，右键删除最近顶点。按 Alt 拖动可平移选中轮廓。B 补画，E 从边缘擦除，[ 和 ] 调整半径。P 手绘，点击起点或按 Enter 闭合。只保留单个外轮廓。</p>
+  <p>滚轮以光标为中心缩放，空格拖动平移，H 按住看原图，F 聚焦胶囊，Z 聚焦选中实例。Ctrl+Z 撤销，Ctrl+Shift+Z 重做，A / D 切换样本。</p>
+  <p>按住 Shift，从轮廓边线拖到另一处边线可以重新描绘短边界。已点选的实例可用“继续补点”恢复提示。重新分割会用提示重新生成预览。</p>
+  <h3>独立试用库</h3>
+  <p>Ctrl+S 确认并保存当前帧的多边形、二值掩膜、旋转框与锚杆胶囊。导出只含已保存内容，未编辑帧取初始副本。轮廓来自辅助建议，须人工核查。原框对照为冻结历史标注，和拟合胶囊分开显示。</p>
+  <p>青色为杆身，橙色为煤粒，浅黄虚线为拟合框，蓝色虚线为随锚杆更新的胶囊，紫色虚线为原标注。分割候选数字为模型估计的质量分（满分 100），不代表准确率。</p>
+</dialog>
+</body></html>
