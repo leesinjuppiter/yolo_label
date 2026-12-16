@@ -35,13 +35,17 @@ it('fits a single box and capsule without filling the occluded gap, including wh
   const canvas=container.querySelector('canvas')!;
   Object.defineProperty(canvas,'getContext',{value:()=>ctx});
   const click=async(text:string)=>act(async()=>Array.from(container.querySelectorAll('button')).find(b=>b.textContent===text)!.click());
-  const check=(right:number)=>{
+  const check=(right:number,boxes=1)=>{
    paths=[];ctx.roundRect.mockClear();ctx.setLineDash.mockClear();
    frame(0);
    expect(ctx.roundRect).toHaveBeenCalledOnce();
-   expect(ctx.setLineDash.mock.calls.filter(([dash])=>dash.length&&dash[0]!==9)).toHaveLength(1);
+   expect(ctx.setLineDash.mock.calls.filter(([dash])=>dash.length&&dash[0]!==9)).toHaveLength(boxes);
    expect(paths).toEqual([[10,40,40,10],[120,right,right,120]]);
   };
+  const toggle=Array.from(container.querySelectorAll('label')).find(l=>l.textContent==='OBB')!.querySelector('input')!;
+  expect(toggle.checked).toBe(false);
+  check(150,0);
+  act(()=>toggle.click());
   check(150);
   expect(container.textContent).toContain('140 × 10 px');
   await click('继续补点');check(175);

@@ -70,8 +70,8 @@ export function SamCanvas(props:Props){
  const [choices,setChoices]=useState<Candidate[]>([]),[index,setIndex]=useState(0);
  const [preparing,setPreparing]=useState('图像编码中…'),[latency,setLatency]=useState(0);
  const [waiting,setWaiting]=useState(false),[editing,setEditing]=useState(false);
- const [radius,setRadius]=useState(8),[lens,setLens]=useState(true),[bright,setBright]=useState(false);
- const [showObb,setShowObb]=useState(true),[solo,setSolo]=useState(false);
+ const [radius,setRadius]=useState(8),[lens,setLens]=useState(false),[bright,setBright]=useState(true);
+ const [showObb,setShowObb]=useState(false),[solo,setSolo]=useState(false);
  const [msg,setMsg]=useState(''),[zoom,setZoom]=useState(100);
  const screen=useRef<HTMLCanvasElement>(null),photo=useRef<HTMLImageElement|null>(null);
  const live=useRef(true),id=useRef(0),gesture=useRef<Gesture|null>(null);
