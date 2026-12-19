@@ -11,13 +11,14 @@ type Point=[number,number,0|1];
 type Box=[number,number,number,number];
 type Prompt={points:Point[],box?:Box};
 type Candidate={polygon:Pt[],score:number,token:number,missed:number,wrong:number,discarded:number,raw_png:string};
-type Tool='sam'|'nodes'|'add'|'erase'|'draw'|'pan';
+type Tool='sam'|'select'|'nodes'|'add'|'erase'|'draw'|'pan';
 type Props={
  image:ImageItem;datasetId:string;task:TaskType;protocol:Protocol;classes:ClassLabel[];
  classId:string;kind:AnnotationDraft['kind'];items:Annotation[];all:AnnotationDraft[];selected:string|null;
  highlightIds?:string[];
  onSelect:(id:string|null)=>void;onCommit:(v:AnnotationDraft)=>void;onPending:(p:boolean)=>void;
- onNewMaterial?:(classId:string)=>void;
+ onMaskSelect?:(id:string|null)=>void;
+ onNewInstance?:()=>void;onNewMaterial?:(classId:string)=>void;
  showRoi:boolean;showCrop:boolean;busy:boolean;dirty:boolean;notice:(s:string,error?:boolean)=>void;
 };
 type Gesture={mode:string;start:Pt;current:Pt;vertex?:number;poly?:Pt[];stroke?:Pt[]};
@@ -26,9 +27,9 @@ const distance=(a:Pt,b:Pt)=>Math.hypot(a[0]-b[0],a[1]-b[1]);
 const pristine=():Prompt=>({points:[]});
 const rect=(p:Pt,q:Pt):Box=>[Math.min(p[0],q[0]),Math.min(p[1],q[1]),Math.max(p[0],q[0]),Math.max(p[1],q[1])];
 export const samPath=(datasetId:string,imageId:string)=>apiUrl('/api/datasets/'+encodeURIComponent(datasetId)+'/images/'+encodeURIComponent(imageId)+'/sam3/');
-const names:Record<Tool,string>={sam:'SAM3 点选',nodes:'修顶点',add:'补画',erase:'擦除',draw:'手绘',pan:'平移'};
+const names:Record<Tool,string>={sam:'SAM3 点选',select:'选择',nodes:'修顶点',add:'补画',erase:'擦除',draw:'手绘',pan:'平移'};
 const modes=Object.keys(names) as Tool[];
-const desc:Record<Tool,string>={sam:'左键加正点或拖框，右键单击加负点、拖动平移画布。Tab 换候选，Enter 确认。',nodes:'点边加点 · 拖顶点移动 · 右键删点 · Shift 拖动局部重描 · Alt 平移轮廓',add:'从轮廓边缘向外补画，按 [ 和 ] 调整笔刷。',erase:'从外部向内擦除，保留一个连续轮廓。',draw:'逐点绘制，点起点或按 Enter 闭合。右键撤回一点。',pan:'拖动平移，滚轮缩放。'};
+const desc:Record<Tool,string>={sam:'左键加正点或拖框，右键单击加负点、拖动平移。Enter 确认，B 选择，N 新建。',select:'左键选择掩码，点空白取消选择。选中后可用上方工具精修，按 N 新建。',nodes:'点边加点 · 拖顶点移动 · 右键删点 · Shift 拖动局部重描 · Alt 平移轮廓',add:'从轮廓边缘向外补画，按 [ 和 ] 调整笔刷。',erase:'从外部向内擦除，保留一个连续轮廓。',draw:'逐点绘制，点起点或按 Enter 闭合。右键撤回一点。',pan:'拖动平移，滚轮缩放。'};
 function nearest(poly:Pt[],p:Pt){
  let ed=Infinity,vd=Infinity,ei=-1,vi=-1,projected:Pt=[0,0];
  poly.forEach((a,i)=>{
@@ -151,7 +152,7 @@ export function SamCanvas(props:Props){
  }
  function newItem(){
    if(editing||pending&&!window.confirm('放弃预览并新建实例？'))return;
-   reset();setSolo(false);props.onSelect(null);setTool('sam')
+   reset();setSolo(false);props.onSelect(null);props.onNewInstance?.();setTool('sam')
  }
  async function run(p:Prompt,remember=true){
    if(p.points.length>48){setMsg('每次分割最多添加 48 个点');return}
@@ -326,7 +327,7 @@ export function SamCanvas(props:Props){
  }
  function pickAt(p:Pt){
   const x=toImage(p);
-  return items.filter(visible).map(a=>{
+  return items.filter(a=>visible(a)&&(tool!=='select'||a.polygon?.length)).map(a=>{
    const poly=a.polygon||a.obb&&obbCorners(a.obb)||[];
    let inside=false,area=0;
    poly.forEach((q,i)=>{
@@ -343,6 +344,11 @@ export function SamCanvas(props:Props){
   cur.current=s;e.currentTarget.focus({preventScroll:true});e.currentTarget.setPointerCapture(e.pointerId);
   const start=(mode:string,other:Partial<Gesture>={})=>{gesture.current={mode,start:s,current:s,...other};paint()};
   if(space.current||e.button===1||tool==='pan'){start('pan');return}
+  if(tool==='select'){
+    if(right)start('pan');
+    else if(e.button===0&&!props.highlightIds)(props.onMaskSelect??props.onSelect)(pickAt(s)?.id??null);
+    return;
+  }
   if(tool==='sam'&&right){start('right');return}
   if(xy[0]<0||xy[1]<0||xy[0]>=image.width||xy[1]>=image.height)return;
   if(tool==='nodes'){
@@ -424,7 +430,7 @@ export function SamCanvas(props:Props){
  }
  useEffect(()=>{
    function key(e:KeyboardEvent){
-    if((e.target as HTMLElement)?.closest('input, select, textarea, [contenteditable=true]'))return;
+    if(e.isComposing||e.target instanceof Element&&e.target.closest('input, select, textarea, [contenteditable]:not([contenteditable=false])'))return;
     const k=e.key.toLowerCase(),ctrl=e.ctrlKey||e.metaKey;
     if(e.code==='Space'){e.preventDefault();space.current=true;paint();return}
     if(!ctrl&&k==='h'){raw.current=true;paint();return}
@@ -437,7 +443,11 @@ export function SamCanvas(props:Props){
    if(k==='delete'&&allowed&&!pending){e.preventDefault();props.notice('请在右侧实例列表删除，或使用常规画布。');return}
     if(k==='0')fit('full');if(k==='z')fit('item');if(k==='r')fit('roi');
     if(k==='['||k===']')setRadius(clamp(radius+(k==='['?-1:1),2,48));
-    if(!pending)({s:()=>chooseTool('sam'),v:()=>chooseTool('nodes'),e:()=>chooseTool('erase'),b:()=>chooseTool('add'),p:()=>chooseTool('draw')} as Record<string,()=>void>)[k]?.()
+    if((k==='b'||k==='n')&&!gesture.current&&!props.highlightIds){
+      e.preventDefault();
+      if(pending){notice('请先按 Enter 确认当前轮廓，或按 Esc 取消预览。',true);return}
+      if(k==='n')newItem();else chooseTool('select');
+    }
    }
    function up(e:KeyboardEvent){if(e.code==='Space')space.current=false;if(e.key.toLowerCase()==='h')raw.current=false;paint()}
    function blur(){space.current=false;raw.current=false;gesture.current=null;cur.current=null;paint()}
@@ -448,8 +458,9 @@ export function SamCanvas(props:Props){
  const zoomCenter=(f:number)=>{const [w,h]=size();changeZoom([w/2,h/2],f)};
  return <div className="samStudio" data-tool={tool}>
   <div className="samTools">
-   {modes.map(k=><button key={k} disabled={editing} aria-pressed={tool===k} onClick={()=>chooseTool(k)}>{names[k]}</button>)}
-   <button type="button" disabled={editing} onClick={newItem}>＋ 新实例</button>
+   {modes.map(k=><button key={k} disabled={editing||(k==='select'&&!!props.highlightIds)} aria-pressed={tool===k}
+    aria-keyshortcuts={k==='select'?'B':undefined} title={k==='select'?'选择掩码 (B)':undefined} onClick={()=>chooseTool(k)}>{names[k]}</button>)}
+   <button type="button" disabled={editing||!!props.highlightIds} title="新建实例 (N)" aria-keyshortcuts="N" onClick={newItem}>＋ 新实例</button>
    {material&&<button type="button" disabled={editing||pending} onClick={()=>{newItem();props.onNewMaterial?.(material.id)}}>＋ 煤粒</button>}
    <span className="samStatus" role="status">{waiting?'正在分割…':editing?'正在更新…':preparing}</span>
   </div>
@@ -466,7 +477,7 @@ export function SamCanvas(props:Props){
      }}>用选中框分割</button>}
     </>}
     {brushMode&&<label>半径 <input type="range" min="2" max="48" value={radius} onChange={e=>setRadius(+e.target.value)}/>{radius} px</label>}
-    <strong>{target?'更新':'新增'} · {className}</strong>
+    <strong>{tool==='select'?(selectedItem?'已选 · '+className:'请选择掩码'):(target?'更新':'新增')+' · '+className}</strong>
     <label><input type="checkbox" checked={showObb} onChange={e=>setShowObb(e.target.checked)}/>OBB</label>
     <label><input type="checkbox" checked={solo} onChange={e=>setSolo(e.target.checked)}/>仅选中</label>
     <label><input type="checkbox" checked={lens} onChange={e=>setLens(e.target.checked)}/>放大镜</label>

@@ -1,4 +1,4 @@
-import {useState} from 'react';
+import {useLayoutEffect,useRef,useState} from 'react';
 import type {ClassLabel,TaskType} from '../types';
 import type {AnnotationDraft} from './AnnotationCanvas';
 
@@ -9,6 +9,7 @@ export const editable=(a:AnnotationDraft,task:TaskType)=>a.type===({obb:'obb',se
 type Props={
  task:TaskType;classes:ClassLabel[];items:AnnotationDraft[];lockedInstances:Set<string>;
  disabled:boolean;allowLink:boolean;selected:string|null;hidden:string[];classFilter:string;
+ centerRequest?:{id:string};
  linkIds:string[]|null;onLinkIds:(ids:string[]|null)=>void;
  onSelect:(id:string)=>void;onFilter:(id:string)=>void;onHidden:(ids:string[])=>void;
  onDelete:(id:string)=>void;onLink:(ids:string[])=>void;onUnlink:(parts:AnnotationDraft[])=>void;
@@ -48,6 +49,24 @@ export function linkBlockReason(parts:AnnotationDraft[],locked:Set<string>,first
 export function InstanceList(props:Props){
  const {task,classes,items,disabled,selected,hidden,classFilter,linkIds,onLinkIds}=props;
  const [collapsed,setCollapsed]=useState<string[]>([]);
+ const listRef=useRef<HTMLDivElement>(null);
+ const centered=useRef<Props['centerRequest']>(undefined);
+ const {centerRequest}=props;
+ const selectedGroup=items.find(item=>item.id===selected)?.instance_id;
+ useLayoutEffect(()=>{
+  if(!centerRequest||centerRequest===centered.current||centerRequest.id!==selected||linkIds)return;
+  if(selectedGroup&&collapsed.includes(selectedGroup)){
+   setCollapsed(current=>current.filter(id=>id!==selectedGroup));
+   return;
+  }
+  const list=listRef.current;
+  const row=list?.querySelector<HTMLElement>('.shape-row.active');
+  if(!list||!row)return;
+  const listBounds=list.getBoundingClientRect();
+  const rowBounds=row.getBoundingClientRect();
+  list.scrollTop+=rowBounds.top-listBounds.top-list.clientTop+(rowBounds.height-list.clientHeight)/2;
+  centered.current=centerRequest;
+ },[centerRequest,selected,selectedGroup,linkIds,collapsed]);
  const groups=groupRows(items,task);
  const label=(a:AnnotationDraft)=>classes.find(c=>c.id===a.class_id)?.name??'未知类别';
  const kind=(a:AnnotationDraft)=>a.ignore||a.kind==='ignore'?'忽略':a.kind==='foreign'?'异物':'物料';
@@ -79,7 +98,7 @@ export function InstanceList(props:Props){
    <button className="primary full" disabled={disabled||picked.length<2||picked.some(parts=>!!blocked(parts))}
     onClick={()=>props.onLink(linkIds)}>关联为同一实例</button>
   </div>}
-  <div className="shape-list">
+  <div className="shape-list" ref={listRef}>
    {groups.filter(([a])=>!classFilter||a.class_id===classFilter).map((parts,i)=>{
     const a=parts[0],id=a.id!,number=i+1;
     if(linkIds){

@@ -6,6 +6,50 @@ import {expect,it,vi} from 'vitest';
 import type {Annotation} from '../types';
 import {SamCanvas} from './SamCanvas';
 
+it('selects visible masks with B and starts a separate instance with N without dropping a preview',async()=>{
+ const container=document.createElement('div'),root=createRoot(container);
+ const onSelect=vi.fn(),onNewInstance=vi.fn(),onCommit=vi.fn(),notice=vi.fn();
+ const shape:Annotation={id:'big',type:'polygon',class_id:'c',kind:'foreign',label:'rod',color:'#fff',
+  polygon:[[10,10],[90,10],[90,90],[10,90]],obb:null,bbox:null,source:'manual'};
+ const small:Annotation={...shape,id:'small',polygon:[[20,20],[35,20],[35,35],[20,35]]};
+ const box:Annotation={...shape,id:'box',type:'obb',polygon:null,obb:{cx:120,cy:40,width:20,height:20,angle:0}};
+ const predict=vi.fn(async()=>({ok:true,json:async()=>({candidates:[],took_ms:1})}));
+ vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true);
+ vi.stubGlobal('ResizeObserver',class {observe(){} disconnect(){}});
+ vi.stubGlobal('Image',class {onload=()=>{};set src(_value:string){this.onload()}});
+ vi.stubGlobal('requestAnimationFrame',()=>1);
+ vi.stubGlobal('fetch',predict);
+ try{
+  act(()=>root.render(<SamCanvas datasetId="d" task="segment" protocol="coarse"
+   image={{id:'i',file_name:'i.jpg',file_url:'/i.jpg',width:400,height:320,split:'train',status:'pending_capsule',version:0,review:{}}}
+   classes={[]} classId="c" kind="foreign" items={[shape,small,box]} all={[]} selected="big"
+   onSelect={onSelect} onNewInstance={onNewInstance} onCommit={onCommit} onPending={vi.fn()} notice={notice}
+   showRoi={false} showCrop={false} busy={false} dirty={false}/>));
+  const canvas=container.querySelector('canvas')!;
+  canvas.setPointerCapture=vi.fn();
+  const press=(key:string)=>act(()=>{window.dispatchEvent(new KeyboardEvent('keydown',{key}))});
+  const point=async(x:number,y:number)=>act(async()=>{
+   for(const type of ['pointerdown','pointerup'])canvas.dispatchEvent(Object.assign(
+     new MouseEvent(type,{bubbles:true,clientX:x,clientY:y}),{isPrimary:true,pointerId:1}));
+  });
+  const mode=()=>container.querySelector('.samStudio')?.getAttribute('data-tool');
+  press('B');expect(mode()).toBe('select');
+  for(const k of ['a','s','v','e','p'])press(k);
+  expect(mode()).toBe('select');
+  await point(25,25);expect(onSelect).toHaveBeenLastCalledWith('small');
+  await point(50,50);expect(onSelect).toHaveBeenLastCalledWith('big');
+  await point(120,40);expect(onSelect).toHaveBeenLastCalledWith(null);
+  expect(predict).not.toHaveBeenCalled();expect(onCommit).not.toHaveBeenCalled();
+  press('n');expect(mode()).toBe('sam');expect(onNewInstance).toHaveBeenCalledOnce();
+  await point(30,30);press('b');press('n');
+  expect(mode()).toBe('sam');expect(onNewInstance).toHaveBeenCalledOnce();
+  expect(notice).toHaveBeenCalledWith(expect.stringContaining('Enter'),true);
+ }finally{
+  act(()=>root.unmount());
+  vi.unstubAllGlobals();
+ }
+});
+
 it('fits a single box and capsule without filling the occluded gap, including when refining the second part',async()=>{
  const first:Annotation={id:'one',instance_id:'rod',type:'polygon',kind:'foreign',class_id:'c',label:'rockbolt',color:'#0f0',
   source:'sam',bbox:null,polygon:[[10,20],[40,20],[40,30],[10,30]],obb:{cx:25,cy:25,width:30,height:10,angle:0}};

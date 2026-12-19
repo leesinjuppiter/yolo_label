@@ -38,6 +38,29 @@ async function openMiddleImage(){
  await open();await click('coal.jpg');
 }
 describe('任务标注流程',()=>{
+ it('filters dataset cards and totals by task type and shows an empty result',async()=>{
+  const obb={...dataset,id:'chs_v3_train',name:'旋转框集',image_count:12};
+  const segment={...dataset,id:'segment',name:'分割集',task_type:'segment',image_count:23};
+  const legacy={...dataset,id:'legacy',name:'旧旋转框集',image_count:4};
+  vi.mocked(api.listDatasets).mockResolvedValue([obb,segment,legacy] as never);
+  await act(async()=>root.render(<App/>));
+  const filter=container.querySelector<HTMLSelectElement>('[aria-label="数据集类型筛选"]')!;
+  const cards=()=>Array.from(container.querySelectorAll('.dataset-card h2'),h=>h.textContent);
+  const totals=()=>Array.from(container.querySelectorAll('.stats strong'),h=>h.textContent).slice(0,2);
+  expect(cards()).toEqual(['旋转框集','分割集']);
+  await changeSelect(filter,'segment');
+  expect(cards()).toEqual(['分割集']);expect(totals()).toEqual(['1','23']);
+  await changeSelect(filter,'obb');
+  expect(cards()).toEqual(['旋转框集']);
+  await click('显示旧数据集');
+  expect(cards()).toEqual(['旋转框集','旧旋转框集']);expect(totals()).toEqual(['2','16']);
+  await changeSelect(filter,'');expect(cards()).toEqual(['旋转框集','分割集','旧旋转框集']);
+  vi.mocked(api.listDatasets).mockResolvedValue([obb] as never);
+  await click('数据集管理');
+  await changeSelect(filter,'segment');
+  expect(cards()).toEqual([]);expect(totals()).toEqual(['0','0']);
+  expect(container.querySelector('.empty')?.textContent).toContain('没有符合');
+ });
  describe('实例分割轮廓关联',()=>{
   const contour=(id:string,x:number)=>({
    id,instance_id:'instance-'+id,class_id:'c',type:'polygon',kind:'foreign',source:'manual',occluded:false,

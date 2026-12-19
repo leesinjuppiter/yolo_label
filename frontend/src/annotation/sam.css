@@ -38,6 +38,7 @@
 .with-sam .samTools small{font-size:12px}
 .samStage canvas{width:100%;height:100%;outline:none;position:absolute;inset:0;cursor:crosshair;touch-action:none;user-select:none}
 .samStudio[data-tool=pan] canvas{cursor:grab}
+.samStudio[data-tool=select] canvas{cursor:default}
 .samZoom{position:absolute;bottom:9px;left:50%;transform:translateX(-50%);flex-wrap:nowrap;background:rgba(12,30,42,.9);border:1px solid #ffffff3b;border-radius:9px;color:white;padding:3px;gap:2px}
 .samZoom button{padding:4px 8px;font-size:13px;line-height:1.4;white-space:nowrap;background:none;border:0;color:white;min-height:27px}
 .samZoom button:hover{background:#ffffff26}
